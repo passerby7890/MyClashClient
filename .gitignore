@@ -49,6 +49,7 @@ app.*.map.json
 
 # Build and Distribution Artifacts
 dist_mac/
+docs/cloud_evidence/
 tools/mihomo/mihomo
 tools/mihomo/cache.db
 rust_core/target/

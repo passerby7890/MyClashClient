@@ -68,9 +68,29 @@ def download_artifact_zip(artifact_id, dest_zip, token):
         "Accept": "application/vnd.github+json",
         "User-Agent": "Tianhe-CI-Manager/3.4.0"
     }
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, hdrs, newurl):
+            return None
+
+    opener = urllib.request.build_opener(NoRedirect)
     req = urllib.request.Request(url, headers=headers)
+    redirect_url = None
+    try:
+        opener.open(req)
+    except urllib.error.HTTPError as e:
+        if e.code in (301, 302, 307, 308):
+            redirect_url = e.headers.get("Location")
+        else:
+            raise
+
+    dl_url = redirect_url if redirect_url else url
+    dl_headers = {"User-Agent": "Tianhe-CI-Manager/3.4.0"}
+    if not redirect_url:
+        dl_headers["Authorization"] = f"Bearer {token}"
+
     print(f"  -> 下載中: {dest_zip.name} ...")
-    with urllib.request.urlopen(req, timeout=180) as resp:
+    req_dl = urllib.request.Request(dl_url, headers=dl_headers)
+    with urllib.request.urlopen(req_dl, timeout=300) as resp:
         with open(dest_zip, "wb") as f:
             while True:
                 chunk = resp.read(1024 * 512)
@@ -234,3 +254,4 @@ if __name__ == "__main__":
                 text=True
             ).strip()[:7]
             monitor_and_download(head)
+

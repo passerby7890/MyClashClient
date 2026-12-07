@@ -13,7 +13,7 @@ import '../../core/utils/error_sanitizer.dart';
 import '../../core/theme/app_theme.dart';
 import '../../infrastructure/config/app_config_service.dart';
 import '../../infrastructure/core_daemon/core_daemon.dart';
-import '../../infrastructure/core_daemon/windows_proxy_service.dart';
+import '../../infrastructure/core_daemon/macos_native_proxy.dart';
 import '../../infrastructure/updater/in_app_updater.dart';
 import '../dashboard/widgets/customer_service_modal.dart';
 import '../dashboard/widgets/node_selector_modal.dart';
@@ -50,8 +50,8 @@ class _MoreScreenState extends State<MoreScreen> {
     super.initState();
     _selectedMode = widget.subscriptionEngine.routingMode;
     _loadSettings();
-    if (!kIsWeb && (Platform.isMacOS || Platform.isWindows)) {
-      _loadWindowsSettings();
+    if (!kIsWeb && Platform.isMacOS) {
+      _loadMacSettings();
     }
   }
 
@@ -65,8 +65,8 @@ class _MoreScreenState extends State<MoreScreen> {
     } catch (_) {}
   }
 
-  Future<void> _loadWindowsSettings() async {
-    final auto = await WindowsProxyService.instance.isAutoStartEnabled();
+  Future<void> _loadMacSettings() async {
+    final auto = await MacosNativeProxy.instance.isAutoStartEnabled();
     if (mounted) {
       setState(() {
         _isAutoStart = auto;
@@ -293,7 +293,7 @@ class _MoreScreenState extends State<MoreScreen> {
                         trailing: const Icon(Icons.check_circle_rounded, color: AppTheme.successEmerald, size: 16),
                         onTap: () {},
                       ),
-                      if (!kIsWeb && (Platform.isMacOS || Platform.isWindows)) ...[
+                      if (!kIsWeb && Platform.isMacOS) ...[
                         const Divider(color: Colors.white10, height: 1),
                         _buildActionRow(
                           icon: Icons.power_settings_new_rounded,
@@ -303,7 +303,7 @@ class _MoreScreenState extends State<MoreScreen> {
                             value: _isAutoStart,
                             activeColor: AppTheme.primaryCyan,
                             onChanged: (val) async {
-                              final ok = await WindowsProxyService.instance.setAutoStart(val);
+                              final ok = await MacosNativeProxy.instance.setAutoStart(val);
                               if (!mounted) return;
                               if (ok) {
                                 setState(() => _isAutoStart = val);

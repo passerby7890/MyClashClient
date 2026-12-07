@@ -54,7 +54,12 @@ impl YamlEngine {
             content_trimmed.to_string()
         };
 
-        let root: Value = serde_yaml::from_str(&yaml_str)
+        let sanitized_yaml: String = yaml_str
+            .chars()
+            .filter(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
+            .collect();
+
+        let root: Value = serde_yaml::from_str(&sanitized_yaml)
             .map_err(|e| format!("YAML 解析失敗: {}", e))?;
 
         let proxies_seq = root.get("proxies")
@@ -74,7 +79,9 @@ impl YamlEngine {
             let raw_name = proxy_map.get(&Value::String("name".to_string()))
                 .and_then(|v| v.as_str())
                 .unwrap_or("Node")
-                .replace(['\r', '\n', '\t'], " ")
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect::<String>()
                 .trim()
                 .to_string();
             let clean_name = if raw_name.is_empty() { "Node".to_string() } else { raw_name };
@@ -310,10 +317,13 @@ impl YamlEngine {
         let vault_t = VAULT_BASE_TEMPLATE.read().unwrap();
         let base_doc = vault_t.as_ref();
 
-        let valid_mode = match routing_mode.to_lowercase().as_str() {
-            "global" => "global",
-            "direct" => "direct",
-            _ => "rule",
+        let lower_mode = routing_mode.to_lowercase();
+        let valid_mode = if lower_mode.starts_with("global") {
+            "global"
+        } else if lower_mode.starts_with("direct") {
+            "direct"
+        } else {
+            "rule"
         };
 
         let mut buffer = String::new();
@@ -327,19 +337,51 @@ impl YamlEngine {
         buffer.push_str("tcp-concurrent: true\n");
         buffer.push_str("unified-delay: true\n");
         buffer.push_str("external-controller: 127.0.0.1:9090\n");
-        buffer.push_str(&format!("secret: \"{}\"\n", secret));
+        let safe_secret: String = secret
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        buffer.push_str(&format!("secret: \"{}\"\n", safe_secret));
         buffer.push_str("geo-auto-update: false\n");
         buffer.push_str("geodata-mode: false\n");
         buffer.push_str("geodata-loader: memconservative\n\n");
 
-        // TUN 區塊 (規則/全局模式為 false；TUN 模式下鎖定 1400 黃金 MTU)
-        let is_tun = routing_mode.to_lowercase() == "tun";
-        buffer.push_str(&format!("tun:\n  enable: {}\n  stack: gvisor\n  mtu: 1400\n  dns-hijack:\n    - \"any:53\"\n    - \"tcp://any:53\"\n  auto-route: true\n  auto-detect-interface: true\n\n", is_tun));
+        // TUN 區塊 (規則/全局模式為 false；TUN 模式下鎖定 1400 黃金 MTU，支援 mixed / gvisor 協議棧)
+        let is_tun = lower_mode == "tun" || lower_mode.starts_with("tun:");
+        let tun_stack = if lower_mode.ends_with(":gvisor") { "gvisor" } else { "mixed" };
+        buffer.push_str(&format!("tun:\n  enable: {}\n  stack: {}\n  mtu: 1400\n  dns-hijack:\n    - \"any:53\"\n    - \"tcp://any:53\"\n  auto-route: true\n  auto-detect-interface: true\n\n", is_tun, tun_stack));
 
         // Sniffer 區塊
         buffer.push_str("sniffer:\n  enable: true\n  sniff:\n    TLS:\n      ports: [443, 8443]\n    HTTP:\n      ports: [80, 8080-8880]\n  force-domain:\n    - \"+.netflix.com\"\n    - \"+.spotify.com\"\n  skip-domain:\n    - \"Mijia Cloud\"\n\n");
 
-        // DNS 區塊 (繼承並清洗 *)
+        // DNS 區塊 (繼承並清洗 "*"，注入 22 組全平台避讓白名單，並自動將誤置頂格的 fallback-filter 歸入 dns:)
+        let vendor_filters: [&str; 22] = [
+            "+.market.xiaomi.com",
+            "weatherapi.market.xiaomi.com",
+            "+.hicloud.com",
+            "+.vmall.com",
+            "connectivitycheck.platform.hicloud.com",
+            "+.heytapmobile.com",
+            "+.oppo.com",
+            "+.coloros.com",
+            "+.vivoglobal.com",
+            "+.vivo.com",
+            "+.meizu.com",
+            "*.lan",
+            "+.local",
+            "+.msftconnecttest.com",
+            "+.msftncsi.com",
+            "connectivitycheck.gstatic.com",
+            "time.*.com",
+            "ntp.*.com",
+            "+.stun.*",
+            "localhost.ptlogin2.qq.com",
+            "+.srv.nintendo.net",
+            "swscan.apple.com",
+        ];
+
         if let Some(dns_val) = base_doc.and_then(|d| d.get("dns")) {
             let mut dns_map = dns_val.as_mapping().cloned().unwrap_or_default();
             dns_map.insert(Value::String("enable".to_string()), Value::Bool(true));
@@ -348,13 +390,45 @@ impl YamlEngine {
             dns_map.insert(Value::String("enhanced-mode".to_string()), Value::String("fake-ip".to_string()));
             dns_map.insert(Value::String("fake-ip-range".to_string()), Value::String("198.18.0.1/16".to_string()));
             dns_map.insert(Value::String("cache-algorithm".to_string()), Value::String("arc".to_string()));
+
+            let ff_key = Value::String("fallback-filter".to_string());
+            if !dns_map.contains_key(&ff_key) {
+                if let Some(top_ff) = base_doc.and_then(|d| d.get("fallback-filter")) {
+                    dns_map.insert(ff_key, top_ff.clone());
+                }
+            }
+
+            let mut merged_filters: Vec<Value> = Vec::new();
+            let mut seen_filters: HashSet<String> = HashSet::new();
+            if let Some(existing) = dns_map.get(&Value::String("fake-ip-filter".to_string())).and_then(|v| v.as_sequence()) {
+                for item in existing {
+                    if let Some(s) = item.as_str() {
+                        let t = s.trim();
+                        if !t.is_empty() && t != "*" && seen_filters.insert(t.to_string()) {
+                            merged_filters.push(Value::String(t.to_string()));
+                        }
+                    }
+                }
+            }
+            for vf in vendor_filters {
+                if seen_filters.insert(vf.to_string()) {
+                    merged_filters.push(Value::String(vf.to_string()));
+                }
+            }
+            dns_map.insert(Value::String("fake-ip-filter".to_string()), Value::Sequence(merged_filters));
+
             buffer.push_str(&format!("dns:\n{}\n", Self::indent_yaml(&Value::Mapping(dns_map), 2)));
         } else {
             let cf_doh = obfstr!("https://cloudflare-dns.com/dns-query").to_string();
             let ali_doh = obfstr!("https://dns.alidns.com/dns-query").to_string();
+            let filter_lines: String = vendor_filters
+                .iter()
+                .map(|vf| format!("    - \"{}\"", vf))
+                .collect::<Vec<_>>()
+                .join("\n");
             buffer.push_str(&format!(
-                "dns:\n  enable: true\n  listen: 0.0.0.0:1053\n  ipv6: false\n  enhanced-mode: fake-ip\n  fake-ip-range: 198.18.0.1/16\n  cache-algorithm: arc\n  default-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n  nameserver:\n    - {}\n    - {}\n\n",
-                ali_doh, cf_doh
+                "dns:\n  enable: true\n  listen: 0.0.0.0:1053\n  ipv6: false\n  enhanced-mode: fake-ip\n  fake-ip-range: 198.18.0.1/16\n  cache-algorithm: arc\n  fake-ip-filter:\n{}\n  default-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n  nameserver:\n    - {}\n    - {}\n\n",
+                filter_lines, ali_doh, cf_doh
             ));
         }
 
@@ -524,10 +598,13 @@ impl YamlEngine {
                 .to_string()
         };
 
-        let valid_mode = match routing_mode.to_lowercase().as_str() {
-            "global" => "global",
-            "direct" => "direct",
-            _ => "rule",
+        let lower_mode = routing_mode.to_lowercase();
+        let valid_mode = if lower_mode.starts_with("global") {
+            "global"
+        } else if lower_mode.starts_with("direct") {
+            "direct"
+        } else {
+            "rule"
         };
         let group_names = Self::get_select_group_names();
 
@@ -624,6 +701,7 @@ rules:
 
     #[test]
     fn test_yaml_engine_parse_and_vault() {
+        let _vault_guard = crate::TEST_VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let descriptors = YamlEngine::parse_and_vault(SAMPLE_YAML).expect("Parse should succeed");
         assert_eq!(descriptors.len(), 2);
         assert_eq!(descriptors[0].name, "🇭🇰 香港 01 | 專線");
@@ -640,6 +718,7 @@ rules:
 
     #[test]
     fn test_generate_slice_yaml_template_merge() {
+        let _vault_guard = crate::TEST_VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _ = YamlEngine::parse_and_vault(SAMPLE_YAML);
         let slice = YamlEngine::generate_slice_yaml(0, "rule", "test_secret").expect("Slice should succeed");
         assert!(slice.contains("mixed-port: 7890"));
@@ -651,6 +730,7 @@ rules:
 
     #[test]
     fn test_generate_pool_yaml_and_select_groups() {
+        let _vault_guard = crate::TEST_VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _ = YamlEngine::parse_and_vault(SAMPLE_YAML);
         let pool = YamlEngine::generate_pool_yaml(1, "rule", "test_secret").expect("Pool should succeed");
         assert!(pool.contains("geodata-loader: memconservative"));
@@ -668,6 +748,35 @@ rules:
         assert!(groups.contains(&"天河網絡".to_string()));
         assert!(groups.contains(&"PROXY".to_string()));
         assert!(groups.contains(&"GLOBAL".to_string()));
+    }
+
+    #[test]
+    fn test_vendor_fake_ip_filter_and_fallback_filter_normalization() {
+        let _vault_guard = crate::TEST_VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let top_ff_yaml = r#"
+dns:
+  enable: true
+  fake-ip-filter:
+    - "*"
+    - "+.custom.internal"
+fallback-filter:
+  geoip: true
+  geoip-code: CN
+proxies:
+  - name: "🇭🇰 HK-01"
+    type: vless
+    server: 198.51.100.1
+    port: 443
+    uuid: "11111111-2222-3333-4444-555555555555"
+"#;
+        YamlEngine::parse_and_vault(top_ff_yaml).expect("parse top fallback-filter yaml");
+        let out = YamlEngine::generate_pool_yaml(0, "tun:mixed", "sec_test").unwrap();
+        assert!(out.contains("tun:\n  enable: true\n  stack: mixed"));
+        assert!(out.contains("+.market.xiaomi.com"));
+        assert!(out.contains("swscan.apple.com"));
+        assert!(out.contains("+.custom.internal"));
+        assert!(!out.contains("- \"*\""));
+        assert!(out.contains("  fallback-filter:"));
     }
 }
 

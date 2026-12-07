@@ -60,6 +60,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
     try {
       await widget.updater.downloadAndInstall(
         downloadUrl: url,
+        mirrorUrls: widget.updateInfo.mirrorUrls,
         expectedSha256: widget.updateInfo.sha256,
         onProgress: (p, msg) {
           if (mounted) {

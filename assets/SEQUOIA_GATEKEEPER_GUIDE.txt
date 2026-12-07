@@ -1,0 +1,21 @@
+====================================================================
+天河網絡 (Tianhe Network) macOS 15 Sequoia / Ventura 首次開啟安全指引
+====================================================================
+
+若您透過 DMG 直接安裝時系統提示「無法打開，因為 Apple 無法檢查是否包含惡意軟體」或「已移至垃圾桶」：
+
+1. 請先將左側「天河網絡 (Tianhe.app)」完整拖曳至右側「應用程式 (Applications)」資料夾內。
+2. 先對「天河網絡」按住 Control 鍵並點選（或右鍵）→「打開」嘗試一次。
+3. 打開 macOS「系統設定 (System Settings)」→「隱私權與安全性 (Privacy & Security)」。
+4. 向下捲動至「安全性」區塊，找到「已阻擋使用『天河網絡』...」，點擊右側【仍要打開 (Open Anyway)】並輸入系統密碼即可永久信任放行。
+
+提示：本程式亦不依賴任何外部終端機 .command 腳本（應用內自動更新已內建透過 xattr 清除 com.apple.quarantine 隔離標記），僅在您切換至「TUN 全系統接管模式」時請求一次核心二進位授權，UI 介面全程以一般使用者權限安全運行。
+
+--------------------------------------------------------------------
+macOS Gatekeeper Notice (English)
+--------------------------------------------------------------------
+If macOS blocks first launch under Sequoia/Sonoma Gatekeeper:
+1. Drag Tianhe.app into /Applications before opening.
+2. Open System Settings -> Privacy & Security -> Security.
+3. Click "Open Anyway" next to the Tianhe notice and authenticate.
+(In-app updates automatically strip com.apple.quarantine via xattr after DMG verification.)

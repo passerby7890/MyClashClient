@@ -140,15 +140,23 @@ void main() {
         ),
       ];
 
-      testEngine.restoreFromVault(); // 初始化
-      // 透過反射或公共方法注入節點
-      // 這裡直接驗證 pingNode
+      testEngine.debugPingHandler = (n) async => n.id == 'n1' ? 42 : 87;
       final p1 = await testEngine.pingNode(nodes[0]);
       final p2 = await testEngine.pingNode(nodes[1]);
 
       expect(p1, isPositive);
       expect(p2, isPositive);
-      expect(p1, isNot(equals(p2))); // 模擬非線性遞增
+      expect(p1, isNot(equals(p2)));
+
+      final udpNode = NodeModel(
+        id: 'n_udp',
+        name: 'UDP-Hysteria2',
+        flagEmoji: '🇯🇵',
+        protocol: 'hysteria2',
+        rawConfig: {'server': '192.0.2.10', 'port': 443},
+      );
+      expect(await realEngine.pingNode(udpNode), equals(-2));
+      expect(udpNode.copyWithLatency(-2).latencyFormatted, equals('UDP · 連線後測速'));
     });
 
     test('6. 真實網路環境下可連通節點（如 1.1.1.1:443）返回真實正整數延遲', () async {

@@ -12,7 +12,7 @@ import '../../core/i18n/i18n_service.dart';
 import '../../core/utils/error_sanitizer.dart';
 import '../../infrastructure/config/app_config_service.dart';
 import '../../infrastructure/core_daemon/core_daemon.dart';
-import '../../infrastructure/core_daemon/windows_proxy_service.dart';
+import '../../infrastructure/core_daemon/macos_native_proxy.dart';
 import '../../infrastructure/updater/in_app_updater.dart';
 import '../dashboard/widgets/customer_service_modal.dart';
 import '../dashboard/widgets/node_selector_modal.dart';
@@ -53,8 +53,8 @@ class _DesktopSettingsViewState extends State<DesktopSettingsView> {
     widget.subscriptionEngine.addListener(_onEngineOrCoreChanged);
     widget.coreDaemon.addListener(_onEngineOrCoreChanged);
     _loadSettings();
-    if (!kIsWeb && (Platform.isWindows || Platform.isMacOS)) {
-      _loadWindowsSettings();
+    if (!kIsWeb && Platform.isMacOS) {
+      _loadMacSettings();
     }
   }
 
@@ -83,8 +83,8 @@ class _DesktopSettingsViewState extends State<DesktopSettingsView> {
     } catch (_) {}
   }
 
-  Future<void> _loadWindowsSettings() async {
-    final auto = await WindowsProxyService.instance.isAutoStartEnabled();
+  Future<void> _loadMacSettings() async {
+    final auto = await MacosNativeProxy.instance.isAutoStartEnabled();
     if (mounted) {
       setState(() {
         _isAutoStart = auto;
@@ -297,7 +297,7 @@ class _DesktopSettingsViewState extends State<DesktopSettingsView> {
                             trailing: const Icon(Icons.check_circle_rounded, color: DesktopThemeTokens.successColor, size: 16),
                             onTap: () {},
                           ),
-                          if (!kIsWeb && (Platform.isWindows || Platform.isMacOS)) ...[
+                          if (!kIsWeb && Platform.isMacOS) ...[
                             const Divider(color: Colors.white10, height: 1),
                             _buildActionTile(
                               icon: Icons.power_settings_new_rounded,
@@ -307,7 +307,7 @@ class _DesktopSettingsViewState extends State<DesktopSettingsView> {
                                 value: _isAutoStart,
                                 activeColor: DesktopThemeTokens.accentCyan,
                                 onChanged: (val) async {
-                                  final ok = await WindowsProxyService.instance.setAutoStart(val);
+                                  final ok = await MacosNativeProxy.instance.setAutoStart(val);
                                   if (!mounted) return;
                                   if (ok) {
                                     setState(() => _isAutoStart = val);
@@ -388,32 +388,9 @@ class _DesktopSettingsViewState extends State<DesktopSettingsView> {
     return InkWell(
       onTap: () async {
         final i18n = I18nService.instance;
-        if (mode == 'tun' && !kIsWeb && Platform.isWindows) {
-          final hasWintun = await WindowsProxyService.instance.isWintunAvailable();
-          if (!hasWintun) {
-            if (!mounted) return;
-            showDialog(
-              context: context,
-              builder: (ctx) => AlertDialog(
-                backgroundColor: DesktopThemeTokens.cardSurface,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                  side: const BorderSide(color: DesktopThemeTokens.borderMuted),
-                ),
-                title: Text(i18n.t('tun_driver_missing_title'), style: const TextStyle(color: Colors.white, fontSize: 16)),
-                content: Text(i18n.t('tun_driver_missing_desc'), style: const TextStyle(color: Colors.white70, fontSize: 13.5)),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(ctx),
-                    child: Text(i18n.t('confirm'), style: const TextStyle(color: DesktopThemeTokens.accentCyan)),
-                  ),
-                ],
-              ),
-            );
-            return;
-          }
-          final isAdmin = await WindowsProxyService.instance.isRunningAsAdmin();
-          if (!isAdmin) {
+        if (mode == 'tun' && !kIsWeb && Platform.isMacOS) {
+          final isPriv = await MacosNativeProxy.instance.isTunPrivileged();
+          if (!isPriv) {
             if (!mounted) return;
             showDialog(
               context: context,
@@ -429,14 +406,14 @@ class _DesktopSettingsViewState extends State<DesktopSettingsView> {
                     const SizedBox(width: 8),
                     Flexible(
                       child: Text(
-                        i18n.t('tun_admin_required_title'),
+                        i18n.t('mac_tun_perm_title'),
                         style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
                       ),
                     ),
                   ],
                 ),
                 content: Text(
-                  i18n.t('tun_admin_required_desc'),
+                  i18n.t('mac_tun_perm_desc'),
                   style: const TextStyle(color: Colors.white70, fontSize: 13.5, height: 1.5),
                 ),
                 actions: [
@@ -445,12 +422,16 @@ class _DesktopSettingsViewState extends State<DesktopSettingsView> {
                     child: Text(i18n.t('cancel'), style: const TextStyle(color: Colors.white54)),
                   ),
                   FilledButton.icon(
-                    onPressed: () {
+                    onPressed: () async {
                       Navigator.pop(ctx);
-                      WindowsProxyService.instance.restartAsAdmin();
+                      final ok = await MacosNativeProxy.instance.authorizeTunPrivileged();
+                      if (ok && mounted) {
+                        setState(() => _selectedMode = mode);
+                        await widget.subscriptionEngine.setRoutingMode(mode);
+                      }
                     },
                     icon: const Icon(Icons.security_rounded, size: 16),
-                    label: Text(i18n.t('tun_admin_restart_btn')),
+                    label: Text(i18n.t('mac_tun_perm_btn')),
                     style: FilledButton.styleFrom(
                       backgroundColor: DesktopThemeTokens.accentCyan,
                       foregroundColor: Colors.black,

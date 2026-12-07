@@ -8,8 +8,8 @@ class NodeModel {
   final String id;
   final String name;
   final String flagEmoji;
-  final String protocol; // vmess / vless / trojan / ss
-  final int? latencyMs; // 毫秒 (-1 代表逾時)
+  final String protocol; // vmess / vless / trojan / ss / hysteria2 / tuic
+  final int? latencyMs; // 毫秒 (-1 代表逾時, -2 代表未連線純 UDP)
   final bool isFavorite; // 是否加入收藏
   final int? rustVaultIndex; // 若由 Rust 引擎鎖入靜態金庫，僅持有索引號 (UI 零機密)
   
@@ -82,16 +82,20 @@ class NodeModel {
   /// 節點連接埠 (用於真實 TCP 握手測速)
   int? get port => int.tryParse(_rawConfig['port']?.toString() ?? '');
 
-  /// 延遲狀態文字 (例如 "48 ms" 或 "逾時")
+  /// 是否為尚未連線實測的純 UDP 節點 (-2)
+  bool get isUdpPendingTest => latencyMs == -2;
+
+  /// 延遲狀態文字 (例如 "48 ms"、"UDP · 連線後測速" 或 "逾時")
   String get latencyFormatted {
     if (latencyMs == null) return '-- ms';
+    if (latencyMs == -2) return 'UDP · 連線後測速';
     if (latencyMs! < 0) return '逾時';
     return '$latencyMs ms';
   }
 
-  /// 延遲評級 (可用於 UI 顏色：綠 / 青 / 黃 / 紅)
+  /// 延遲評級 (可用於 UI 顏色：綠 / 青 / 黃 / 紅 / none)
   String get latencyGrade {
-    if (latencyMs == null) return 'none';
+    if (latencyMs == null || latencyMs == -2) return 'none';
     if (latencyMs! < 0) return 'bad';
     if (latencyMs! <= 120) return 'excellent';
     if (latencyMs! <= 250) return 'good';

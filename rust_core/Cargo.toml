@@ -1,6 +1,6 @@
 [package]
 name = "tianhe_core_rs"
-version = "3.4.0"
+version = "3.5.0"
 edition = "2021"
 authors = ["Tianhe Network Dev Team"]
 description = "High-performance security and networking native engine for Tianhe Network client"
@@ -25,6 +25,7 @@ aes = "0.8"
 cbc = "0.1"
 base64 = "0.22"
 obfstr = "0.4"
+ring = "0.17"
 zeroize = { version = "1.8", features = ["derive"] }
 
 # Utilities
@@ -36,6 +37,9 @@ windows-sys = { version = "0.52", features = [
     "Win32_Security",
     "Win32_System_Registry",
     "Win32_Networking_WinInet",
+    "Win32_Networking_WinSock",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
     "Win32_System_Threading",
 ] }

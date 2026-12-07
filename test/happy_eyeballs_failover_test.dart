@@ -68,8 +68,8 @@ class _MockFailoverAdapter implements HttpClientAdapter {
     }
     throw DioException(
       requestOptions: options,
-      type: DioExceptionType.unknown,
-      error: 'Unknown host: ${uri.host}',
+      type: DioExceptionType.connectionError,
+      error: 'Connection refused to ${uri.host}',
     );
   }
 
@@ -97,6 +97,7 @@ void main() {
         'https://8.218.176.238:3389',
       ];
       configService.setCurrentApiDomain(candidateHosts.first);
+      configService.addCandidateDomain(candidateHosts[1]);
       int attemptsTo8219 = 0;
       int attemptsTo8218 = 0;
 

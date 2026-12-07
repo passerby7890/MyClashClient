@@ -15,7 +15,7 @@ import '../../../infrastructure/config/app_config_service.dart';
 import '../../../infrastructure/core_daemon/core_daemon.dart';
 import '../../../infrastructure/core_daemon/core_state.dart';
 import '../../../infrastructure/core_daemon/traffic_stats.dart';
-import '../../../infrastructure/core_daemon/windows_proxy_service.dart';
+import '../../../infrastructure/core_daemon/macos_native_proxy.dart';
 import '../../more/more_screen.dart';
 import '../../profile/invite_screen.dart';
 import '../../desktop/desktop_traffic_view.dart';
@@ -851,19 +851,14 @@ class _DesktopDashboardLayoutState extends State<DesktopDashboardLayout>
   }) {
     return InkWell(
       onTap: () async {
-        if (mode == ProxyMode.tun && !kIsWeb && Platform.isWindows) {
-          final isWintun = await WindowsProxyService.instance.isWintunAvailable();
-          if (!isWintun) {
-            _showWintunMissingDialog();
-            return;
-          }
-          final isAdmin = await WindowsProxyService.instance.isRunningAsAdmin();
-          if (!isAdmin) {
+        if (mode == ProxyMode.tun && !kIsWeb && Platform.isMacOS) {
+          final isPriv = await MacosNativeProxy.instance.isTunPrivileged();
+          if (!isPriv) {
             _showAdminElevationDialog();
             return;
           }
         }
-        await widget.coreDaemon.setProxyMode(mode);
+        await widget.subscriptionEngine.setRoutingMode(mode.name);
         if (mounted) setState(() {});
       },
       borderRadius: BorderRadius.circular(20),
@@ -962,11 +957,16 @@ class _DesktopDashboardLayoutState extends State<DesktopDashboardLayout>
           children: [
             const Icon(Icons.admin_panel_settings_rounded, color: _neonCyan, size: 24),
             const SizedBox(width: 8),
-            Text(I18nService.instance.t('admin_required_title'), style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+            Expanded(
+              child: Text(
+                I18nService.instance.t('mac_tun_perm_title'),
+                style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+              ),
+            ),
           ],
         ),
         content: Text(
-          I18nService.instance.t('admin_required_desc'),
+          I18nService.instance.t('mac_tun_perm_desc'),
           style: const TextStyle(color: _textMuted, fontSize: 13, height: 1.5),
         ),
         actions: [
@@ -981,10 +981,14 @@ class _DesktopDashboardLayoutState extends State<DesktopDashboardLayout>
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
             ),
             icon: const Icon(Icons.security_rounded, size: 16),
-            label: Text(I18nService.instance.t('admin_restart_btn')),
-            onPressed: () {
+            label: Text(I18nService.instance.t('mac_tun_perm_btn')),
+            onPressed: () async {
               Navigator.pop(ctx);
-              WindowsProxyService.instance.restartAsAdmin();
+              final ok = await MacosNativeProxy.instance.authorizeTunPrivileged();
+              if (ok && mounted) {
+                await widget.subscriptionEngine.setRoutingMode('tun');
+                setState(() {});
+              }
             },
           ),
         ],
@@ -1326,7 +1330,9 @@ class _DesktopDashboardLayoutState extends State<DesktopDashboardLayout>
               textBaseline: TextBaseline.alphabetic,
               children: [
                 Text(
-                  hasLatency ? '$rawLatency' : '--',
+                  rawLatency == -2
+                      ? 'UDP'
+                      : (hasLatency ? '$rawLatency' : '--'),
                   style: const TextStyle(
                     color: Colors.white,
                     fontSize: 18,
@@ -1334,7 +1340,10 @@ class _DesktopDashboardLayoutState extends State<DesktopDashboardLayout>
                   ),
                 ),
                 const SizedBox(width: 3),
-                const Text('ms', style: TextStyle(color: _textMuted, fontSize: 10)),
+                Text(
+                  rawLatency == -2 ? i18n.t('node_udp_test_after_connect') : 'ms',
+                  style: const TextStyle(color: _textMuted, fontSize: 10),
+                ),
               ],
             ),
             ClipRRect(

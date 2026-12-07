@@ -314,7 +314,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
                                             }
                                           },
                                           child: Text(
-                                            i18n.t('order_history_pay_now'),
+                                            i18n.t('order_history_go_pay_btn'),
                                             style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
                                           ),
                                         ),

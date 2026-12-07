@@ -101,7 +101,7 @@ class ShopManager {
     }
   }
 
-  /// 5. 發起支付結帳 (返回收銀台 URL 或原生支付參數)
+  /// 5. 發起支付結帳 (強制 DIRECT 直連，繞過本地系統代理防結帳中斷)
   Future<String> checkoutOrder({
     required String tradeNo,
     required int methodId,
@@ -113,6 +113,7 @@ class ShopManager {
           'trade_no': tradeNo,
           'method': methodId,
         },
+        options: Options(extra: const {'force_direct': true}),
       );
 
       final respData = response.data;

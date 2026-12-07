@@ -34,6 +34,10 @@ class MacosNativeProxy {
   /// 當核心進程非預期退出時回呼 UI 同步斷線狀態
   VoidCallback? onUnexpectedExit;
 
+  Timer? _networkMonitorTimer;
+  String _lastNetworkServicesSig = '';
+  int _lastProxyPort = 7890;
+
   String _secret = AppConstants.coreSecret;
   String get secret => _secret;
   void setSecret(String s) => _secret = s;
@@ -112,6 +116,33 @@ class MacosNativeProxy {
     return ['Wi-Fi', 'Ethernet'];
   }
 
+  void _startNetworkMonitor() {
+    _networkMonitorTimer?.cancel();
+    if (kIsWeb || !Platform.isMacOS || Platform.environment['FLUTTER_TEST'] == 'true') {
+      return;
+    }
+    _networkMonitorTimer = Timer.periodic(const Duration(seconds: 5), (timer) async {
+      if (!_isProxyEnabled || _coreProcess == null || _isStopping) {
+        return;
+      }
+      try {
+        final services = await getActiveNetworkServices();
+        final sig = services.join('|');
+        if (sig.isNotEmpty && sig != _lastNetworkServicesSig) {
+          _lastNetworkServicesSig = sig;
+          _resetControllerClient();
+          await enableSystemProxy(host: '127.0.0.1', port: _lastProxyPort);
+          SafeLog.d('[MacosNativeProxy] 偵測到網路介面或休眠喚醒切換，已自動重新套用系統代理');
+        }
+      } catch (_) {}
+    });
+  }
+
+  void _stopNetworkMonitor() {
+    _networkMonitorTimer?.cancel();
+    _networkMonitorTimer = null;
+  }
+
   /// 開啟 macOS 系統代理 (HTTP + HTTPS + SOCKS)
   Future<bool> enableSystemProxy({
     String host = '127.0.0.1',
@@ -121,6 +152,8 @@ class MacosNativeProxy {
 
     try {
       final services = await getActiveNetworkServices();
+      _lastProxyPort = port;
+      _lastNetworkServicesSig = services.join('|');
       for (final service in services) {
         await Process.run('networksetup', ['-setwebproxy', service, host, port.toString()]);
         await Process.run('networksetup', ['-setwebproxystate', service, 'on']);
@@ -143,6 +176,7 @@ class MacosNativeProxy {
       }
 
       _isProxyEnabled = true;
+      _startNetworkMonitor();
       SafeLog.d('[MacosNativeProxy] macOS 系統代理已成功啟用 (127.0.0.1:$port)');
       return true;
     } catch (_) {
@@ -154,6 +188,7 @@ class MacosNativeProxy {
   /// 關閉 macOS 系統代理 (100% 防斷網閉環保護)
   Future<bool> disableSystemProxy() async {
     if (kIsWeb || !Platform.isMacOS) return false;
+    _stopNetworkMonitor();
 
     try {
       final services = await getActiveNetworkServices();
@@ -218,6 +253,7 @@ class MacosNativeProxy {
     final legacy = _legacyCoreName;
     final contentsDir = File(Platform.resolvedExecutable).parent.parent.path;
     final sourceBases = [
+      '$contentsDir/Resources/ruleset',
       '$contentsDir/Resources/runtime',
       '$contentsDir/Resources/tools/$legacy',
       '${Directory.current.path}/runtime',
@@ -249,7 +285,66 @@ class MacosNativeProxy {
       }
     }
 
+    // 同步 Zstd 預編譯 .mrs 規則集至 core/ruleset/ (逐一驗證 Zstd 魔數 28 B5 2F FD)
+    final destRulesetDir = Directory('${coreDir.path}/ruleset');
+    if (!await destRulesetDir.exists()) {
+      await destRulesetDir.create(recursive: true);
+    }
+    for (final srcBase in [
+      '$contentsDir/Resources/runtime/ruleset',
+      '$contentsDir/Resources/ruleset',
+      '${Directory.current.path}/tools/$legacy/ruleset',
+      'tools/$legacy/ruleset',
+    ]) {
+      final sDir = Directory(srcBase);
+      if (await sDir.exists()) {
+        int validSynced = 0;
+        try {
+          for (final entity in sDir.listSync()) {
+            if (entity is File &&
+                entity.path.toLowerCase().endsWith('.mrs') &&
+                await _hasValidZstdMagic(entity)) {
+              final name = entity.uri.pathSegments.last;
+              final dstMrs = File('${destRulesetDir.path}/$name');
+              if (!await dstMrs.exists() ||
+                  await dstMrs.length() != await entity.length() ||
+                  !await _hasValidZstdMagic(dstMrs)) {
+                try {
+                  await entity.copy(dstMrs.path);
+                } catch (_) {}
+              }
+              if (await _hasValidZstdMagic(dstMrs)) {
+                validSynced++;
+              }
+            }
+          }
+          if (validSynced >= 10) {
+            break;
+          }
+        } catch (_) {}
+      }
+    }
+
     return coreDir;
+  }
+
+  static Future<bool> _hasValidZstdMagic(File file) async {
+    try {
+      if (!await file.exists() || await file.length() < 16) return false;
+      final raf = await file.open();
+      try {
+        final hdr = await raf.read(4);
+        return hdr.length == 4 &&
+            hdr[0] == 0x28 &&
+            hdr[1] == 0xB5 &&
+            hdr[2] == 0x2F &&
+            hdr[3] == 0xFD;
+      } finally {
+        await raf.close();
+      }
+    } catch (_) {
+      return false;
+    }
   }
 
   /// 啟動 macOS 本地隧道引擎進程
@@ -409,6 +504,7 @@ class MacosNativeProxy {
   Future<void> stopCore() async {
     _isStopping = true;
     _pendingSwitchTask = null;
+    _stopNetworkMonitor();
     _resetControllerClient();
     final proc = _coreProcess;
     _coreProcess = null;
@@ -764,33 +860,53 @@ class MacosNativeProxy {
   static bool? mockIsAdmin;
   static bool? mockIsWintun;
 
-  Future<bool> isRunningAsAdmin() async {
+  /// 檢查 macOS 引擎二進位 (tianhe_engine) 是否已授予 setuid root (僅引擎提權，UI 永遠以一般使用者安全運行)
+  Future<bool> isTunPrivileged() async {
     if (mockIsAdmin != null) return mockIsAdmin!;
     if (kIsWeb || !Platform.isMacOS) return false;
+    final exePath = getMihomoExecutablePath();
+    if (exePath.contains('/AppTranslocation/')) {
+      return false;
+    }
     try {
-      final res = await Process.run('id', ['-u']);
-      return res.stdout.toString().trim() == '0';
+      final res = await Process.run('stat', ['-f', '%u:%p', exePath]);
+      if (res.exitCode != 0) return false;
+      final parts = res.stdout.toString().trim().split(':');
+      if (parts.length != 2) return false;
+      final uid = parts[0].trim();
+      final modeOctal = parts[1].trim();
+      final hasSetuid = modeOctal.length >= 4 &&
+          const {'4', '5', '6', '7'}.contains(modeOctal[modeOctal.length - 4]);
+      return uid == '0' && hasSetuid;
     } catch (_) {
       return false;
     }
   }
 
-  Future<bool> restartAsAdmin() async {
+  /// 僅對 tianhe_engine 核心二進位申請一次性 setuid 授權 (絕不以 root 重啟 Flutter UI)
+  Future<bool> authorizeTunPrivileged() async {
     if (mockIsAdmin != null) return true;
     if (kIsWeb || !Platform.isMacOS) return false;
+    final exePath = getMihomoExecutablePath();
+    if (exePath.contains('/AppTranslocation/')) {
+      SafeLog.d('[MacosNativeProxy] AppTranslocation 沙盒唯讀路徑無法授予 setuid，請先拖曳至 /Applications');
+      return false;
+    }
     try {
-      final exe = Platform.resolvedExecutable;
-      await Process.start('osascript', [
+      final escaped = exePath.replaceAll('"', '\\"');
+      final res = await Process.run('osascript', [
         '-e',
-        'do shell script "\\"$exe\\"" with administrator privileges'
+        'do shell script "chown root:wheel \\"$escaped\\" && chmod 4755 \\"$escaped\\"" with administrator privileges',
       ]);
-      await stopCore();
-      exit(0);
+      if (res.exitCode != 0) return false;
+      return await isTunPrivileged();
     } catch (_) {
-      SafeLog.d('[MacosNativeProxy] 提權重啟失敗');
+      SafeLog.d('[MacosNativeProxy] TUN 核心授權失敗或使用者取消');
       return false;
     }
   }
+
+  Future<bool> isRunningAsAdmin() async => isTunPrivileged();
 
   Future<bool> isWintunAvailable() async {
     if (mockIsWintun != null) return mockIsWintun!;

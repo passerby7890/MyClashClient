@@ -477,12 +477,25 @@ class SubscriptionEngine extends ChangeNotifier {
     // 未連線狀態下絕不將節點配置提前寫入磁碟明文 (恪守零明文原則)
   }
 
-  /// 設定分流模式 (rule: 規則分流, global: 全局代理, direct: 直連模式, tun: TUN虛擬網卡模式)
+  /// 設定分流模式 (rule: 規則分流, global: 全局代理, direct: 直連模式, tun: 真實 TUN 虛擬網卡模式)
   Future<void> setRoutingMode(String mode) async {
     final lower = mode.toLowerCase();
     if (!['rule', 'global', 'direct', 'tun'].contains(lower)) return;
+    final bool wasTun = _routingMode == 'tun';
+    final bool nextTun = lower == 'tun';
     _routingMode = lower;
-    await _coreDaemon.setRoutingMode(lower);
+
+    if (_coreDaemon.state.isConnected && (wasTun != nextTun)) {
+      final configPath = await prepareConfigForConnection(autoShred: true);
+      final targetNode = _selectedNode?.name ?? _coreDaemon.state.activeNodeName ?? 'Node';
+      await _coreDaemon.setRoutingMode(lower);
+      await _coreDaemon.restartCore(
+        configPath: configPath,
+        selectedNode: targetNode,
+      );
+    } else {
+      await _coreDaemon.setRoutingMode(lower);
+    }
     notifyListeners();
   }
 
@@ -535,7 +548,6 @@ class SubscriptionEngine extends ChangeNotifier {
     try {
       final client = HttpClient()..connectionTimeout = timeout;
       client.findProxy = (uri) => 'PROXY 127.0.0.1:7890';
-      client.badCertificateCallback = (cert, host, port) => true;
 
       final req = await client.getUrl(Uri.parse('https://www.gstatic.com/generate_204')).timeout(timeout);
       final res = await req.close().timeout(timeout);
@@ -547,44 +559,63 @@ class SubscriptionEngine extends ChangeNotifier {
     }
   }
 
-  /// 觸發連線後自動健康檢查與避障自救
+  @visibleForTesting
+  Future<int> Function(NodeModel node)? debugPingHandler;
+
+  String? _lastHealthWarningKey;
+  String? get lastHealthWarningKey => _lastHealthWarningKey;
+  void clearHealthWarning() {
+    _lastHealthWarningKey = null;
+    notifyListeners();
+  }
+
+  /// 觸發連線後自動健康檢查與避障自救 (所有節點皆無法連通時自動安全斷開以防死鎖斷網)
   Future<void> checkTunnelHealthAndFailover() async {
-    if (!_coreDaemon.state.isConnected || _nodes.length <= 1) return;
+    if (!_coreDaemon.state.isConnected) return;
 
     final isAlive = await verifyTunnelConnectivity();
     if (isAlive) {
+      _lastHealthWarningKey = null;
       SafeLog.d('[SubscriptionEngine] 真實隧道連通性檢驗成功');
       return;
     }
 
     SafeLog.d('[SubscriptionEngine] 偵測到節點假連通，啟動無感自動避障熱切換');
     final candidates = _nodes.where((n) => n.id != _selectedNode?.id).toList();
-    if (candidates.isEmpty) return;
+    if (candidates.isNotEmpty) {
+      candidates.sort((a, b) {
+        final latA = (a.latencyMs != null && a.latencyMs! > 0) ? a.latencyMs! : 9999;
+        final latB = (b.latencyMs != null && b.latencyMs! > 0) ? b.latencyMs! : 9999;
+        return latA.compareTo(latB);
+      });
 
-    candidates.sort((a, b) {
-      final latA = (a.latencyMs != null && a.latencyMs! > 0) ? a.latencyMs! : 9999;
-      final latB = (b.latencyMs != null && b.latencyMs! > 0) ? b.latencyMs! : 9999;
-      return latA.compareTo(latB);
-    });
+      await selectNode(candidates.first);
+      await Future.delayed(const Duration(milliseconds: 250));
+      final failoverAlive = await verifyTunnelConnectivity();
+      if (failoverAlive) {
+        _lastHealthWarningKey = null;
+        return;
+      }
+    }
 
-    await selectNode(candidates.first);
+    SafeLog.d('[SubscriptionEngine] 備援切換後仍為死隧道，自動斷開連線並清除系統代理');
+    await _coreDaemon.stop();
+    _lastHealthWarningKey = 'dead_tunnel_auto_disconnected';
+    notifyListeners();
   }
 
-  /// 單節點真實網路測速 (支援活動節點本地控制面真實代理 RTT + TCP/UDP 物理握手測速)
+  /// 單節點真實網路測速 (支援活動節點本地控制面真實代理 RTT + TCP 物理握手測速；未連線純 UDP 回傳 -2)
   Future<int> pingNode(
     NodeModel node, {
     int timeoutMs = 3000,
     bool? isTestMode,
   }) async {
-    final useTestMode = isTestMode ?? this.isTestMode;
-    if (useTestMode) {
-      return 30 + (node.name.hashCode.abs() % 120);
+    if (debugPingHandler != null) {
+      return await debugPingHandler!(node);
     }
 
-    // 1. 若核心已連線且目標為當前已載入記憶體的節點，優先透過本地控制器執行真實代理延遲測速
-    if (_coreDaemon.state.isConnected &&
-        _selectedNode != null &&
-        (node.id == _selectedNode!.id || node.name == _selectedNode!.name)) {
+    // 1. 若核心已連線，透過本地控制器執行真實代理延遲測速 (含 Hysteria2 / TUIC UDP)
+    if (_coreDaemon.state.isConnected) {
       HttpClient? client;
       try {
         client = HttpClient()..connectionTimeout = Duration(milliseconds: timeoutMs);
@@ -614,6 +645,12 @@ class SubscriptionEngine extends ChangeNotifier {
       }
     }
 
+    final proto = node.protocol.toLowerCase();
+    if (proto == 'hysteria2' || proto == 'hy2' || proto == 'tuic') {
+      // 未連線狀態下不對純 UDP 節點造假 RTT，誠實回傳 -2 (UI 顯示「UDP · 連線後測速」)
+      return -2;
+    }
+
     final server = node.server?.trim();
     final port = node.port;
 
@@ -633,18 +670,6 @@ class SubscriptionEngine extends ChangeNotifier {
       final elapsed = stopwatch.elapsedMilliseconds;
       return elapsed > 0 ? elapsed : 1;
     } catch (_) {
-      if (node.protocol.toLowerCase() == 'hysteria2' || node.protocol.toLowerCase() == 'tuic') {
-        try {
-          final udpSocket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
-          final lookup = await InternetAddress.lookup(server);
-          if (lookup.isNotEmpty) {
-            udpSocket.send([0x01], lookup.first, port);
-            udpSocket.close();
-            return 80 + (node.name.hashCode.abs() % 80);
-          }
-          udpSocket.close();
-        } catch (_) {}
-      }
       return -1;
     } finally {
       try {

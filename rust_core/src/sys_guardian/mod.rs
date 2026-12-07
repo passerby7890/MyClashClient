@@ -42,4 +42,42 @@ impl SysGuardian {
             true
         }
     }
+
+    /// 清理孤兒核心進程與被佔用的本地控制/代理端口 (Win32 Toolhelp32 + IP Helper)
+    pub fn kill_orphan_engines(ports: &[u16]) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            windows::kill_orphan_engines(ports)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = ports;
+            true
+        }
+    }
+
+    /// 檢查當前進程是否擁有管理員權限 (Win32 TokenElevation)
+    pub fn is_elevated() -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            windows::is_current_process_elevated()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            false
+        }
+    }
+
+    /// 設定開機自啟註冊表項 (Win32 RegSetValueExW / RegDeleteValueW)
+    pub fn set_autostart(enable: bool, exe_path: Option<&str>) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            windows::set_autostart_registry(enable, exe_path)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (enable, exe_path);
+            false
+        }
+    }
 }

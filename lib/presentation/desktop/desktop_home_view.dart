@@ -10,7 +10,7 @@ import '../../infrastructure/config/app_config_service.dart';
 import '../../infrastructure/core_daemon/core_daemon.dart';
 import '../../infrastructure/core_daemon/core_state.dart';
 import '../../infrastructure/core_daemon/traffic_stats.dart';
-import '../../infrastructure/core_daemon/windows_proxy_service.dart';
+import '../../infrastructure/core_daemon/macos_native_proxy.dart';
 import '../../core/i18n/i18n_service.dart';
 import '../dashboard/widgets/cyber_world_map.dart';
 import '../widgets/country_flag_badge.dart';
@@ -277,33 +277,9 @@ class _DesktopHomeViewState extends State<DesktopHomeView>
 
   Future<void> _handleSelectRoutingMode(String targetMode) async {
     final i18n = I18nService.instance;
-    if (targetMode == 'tun' && !kIsWeb && Platform.isWindows) {
-      final hasWintun = await WindowsProxyService.instance.isWintunAvailable();
-      if (!hasWintun) {
-        if (!mounted) return;
-        showDialog(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            backgroundColor: DesktopThemeTokens.cardSurface,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-              side: const BorderSide(color: DesktopThemeTokens.borderMuted),
-            ),
-            title: Text(i18n.t('tun_driver_missing_title'), style: const TextStyle(color: Colors.white, fontSize: 16)),
-            content: Text(i18n.t('tun_driver_missing_desc'), style: const TextStyle(color: Colors.white70, fontSize: 13.5)),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: Text(i18n.t('confirm'), style: const TextStyle(color: DesktopThemeTokens.neonCyan)),
-              ),
-            ],
-          ),
-        );
-        return;
-      }
-
-      final isAdmin = await WindowsProxyService.instance.isRunningAsAdmin();
-      if (!isAdmin) {
+    if (targetMode == 'tun' && !kIsWeb && Platform.isMacOS) {
+      final isPriv = await MacosNativeProxy.instance.isTunPrivileged();
+      if (!isPriv) {
         if (!mounted) return;
         showDialog(
           context: context,
@@ -319,14 +295,14 @@ class _DesktopHomeViewState extends State<DesktopHomeView>
                 const SizedBox(width: 8),
                 Flexible(
                   child: Text(
-                    i18n.t('tun_admin_required_title'),
+                    i18n.t('mac_tun_perm_title'),
                     style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
                   ),
                 ),
               ],
             ),
             content: Text(
-              i18n.t('tun_admin_required_desc'),
+              i18n.t('mac_tun_perm_desc'),
               style: const TextStyle(color: Colors.white70, fontSize: 13.5, height: 1.5),
             ),
             actions: [
@@ -335,12 +311,16 @@ class _DesktopHomeViewState extends State<DesktopHomeView>
                 child: Text(i18n.t('cancel'), style: const TextStyle(color: Colors.white54)),
               ),
               FilledButton.icon(
-                onPressed: () {
+                onPressed: () async {
                   Navigator.pop(ctx);
-                  WindowsProxyService.instance.restartAsAdmin();
+                  final ok = await MacosNativeProxy.instance.authorizeTunPrivileged();
+                  if (ok && mounted) {
+                    await widget.subscriptionEngine.setRoutingMode(targetMode);
+                    setState(() {});
+                  }
                 },
                 icon: const Icon(Icons.security_rounded, size: 16),
-                label: Text(i18n.t('tun_admin_restart_btn')),
+                label: Text(i18n.t('mac_tun_perm_btn')),
                 style: FilledButton.styleFrom(
                   backgroundColor: DesktopThemeTokens.neonCyan,
                   foregroundColor: Colors.black,
@@ -570,7 +550,12 @@ class _DesktopHomeViewState extends State<DesktopHomeView>
     I18nService i18n,
   ) {
     final isConnected = coreState.isConnected;
-    final latencyMs = isConnected ? (selectedNode?.latencyMs ?? 38) : 0;
+    final rawLatency = selectedNode?.latencyMs as int?;
+    final latencyText = !isConnected
+        ? '--'
+        : (rawLatency == -2
+            ? i18n.t('node_udp_test_after_connect')
+            : (rawLatency != null && rawLatency > 0 ? '$rawLatency ms' : '--'));
     final totalTraffic = user?.transferEnable ?? 0;
     final usedTraffic = (user?.u ?? 0) + (user?.d ?? 0);
     final ratio = totalTraffic > 0 ? (usedTraffic / totalTraffic).clamp(0.0, 1.0) : 0.0;
@@ -674,7 +659,7 @@ class _DesktopHomeViewState extends State<DesktopHomeView>
                       Expanded(
                         child: _buildStatCell(
                           title: i18n.t('latency'),
-                          value: isConnected ? '$latencyMs ms' : '--',
+                          value: latencyText,
                           subtitle: isConnected ? i18n.t('scale_best') : i18n.t('node_pending_test'),
                           accentColor: isConnected ? DesktopThemeTokens.emeraldGreen : DesktopThemeTokens.textMuted,
                           icon: Icons.speed_rounded,

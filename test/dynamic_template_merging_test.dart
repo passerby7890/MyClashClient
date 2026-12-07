@@ -194,7 +194,7 @@ void main() {
       // (4) 驗證 Windows 桌面端規範：規則/全局模式下 TUN 預設關閉 (走 127.0.0.1:7890 系統代理)
       final tun = doc['tun'] as YamlMap;
       expect(tun['enable'], isFalse);
-      expect(tun['stack'], equals('gvisor'));
+      expect(tun['stack'], equals('mixed'));
       expect(tun['auto-route'], isTrue);
       expect(tun['auto-detect-interface'], isTrue);
 

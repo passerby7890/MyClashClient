@@ -2,7 +2,7 @@ name: flclash_v2board_client
 description: Tianhe Network Desktop Client with Multi-tier Encrypted Routing and Auto Updater.
 publish_to: 'none'
 
-version: 3.4.0+140
+version: 3.5.0+150
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -46,6 +46,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/images/
+    - assets/SEQUOIA_GATEKEEPER_GUIDE.txt
 
 # 強制鎖定 flutter_secure_storage_macos 到不含 objective_c build hook 的版本
 # 原因：3.1.3+ 版本引入 objective_c 依賴，導致 Flutter 3.47.7 Windows 上的

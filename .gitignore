@@ -56,3 +56,8 @@ rust_core/target/
 *.dylib
 test/failures/
 *.png
+
+# Local signing secrets (never commit)
+.secrets/
+*.dll
+.agents/

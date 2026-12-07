@@ -54,5 +54,11 @@ tools/mihomo/mihomo
 tools/mihomo/cache.db
 rust_core/target/
 *.dylib
+*.dll
 test/failures/
 *.png
+
+# Local signing secrets & agent tooling (never commit)
+.secrets/
+.agents/
+scripts/legacy_ci_tools/

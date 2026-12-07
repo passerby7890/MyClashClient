@@ -570,7 +570,11 @@ class _DesktopNodesViewState extends State<DesktopNodesView>
                   ),
                   const SizedBox(width: 5),
                   Text(
-                    hasPing ? '$latency ms' : i18n.t('node_pending_test'),
+                    latency == -2
+                        ? i18n.t('node_udp_test_after_connect')
+                        : (latency == -1
+                            ? i18n.t('node_timeout')
+                            : (hasPing ? '$latency ms' : i18n.t('node_pending_test'))),
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.bold,

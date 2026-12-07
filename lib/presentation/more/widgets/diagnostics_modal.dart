@@ -246,9 +246,9 @@ class _DiagnosticsModalState extends State<DiagnosticsModal> {
         }
       }
       stopwatch.stop();
-      item.status = DiagnosticStatus.success;
-      item.latencyMs = 28;
-      item.detail = i18n.t('diag_doh_ok');
+      item.status = DiagnosticStatus.warning;
+      item.latencyMs = null;
+      item.detail = i18n.t('diag_doh_fallback');
     } catch (_) {
       stopwatch.stop();
       item.status = DiagnosticStatus.warning;

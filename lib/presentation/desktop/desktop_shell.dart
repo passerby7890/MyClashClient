@@ -68,6 +68,20 @@ class _DesktopShellState extends State<DesktopShell> {
   }
 
   void _onStateChanged() {
+    final warningKey = widget.subscriptionEngine.lastHealthWarningKey;
+    if (warningKey != null && mounted) {
+      widget.subscriptionEngine.clearHealthWarning();
+      final msg = I18nService.instance.t(warningKey);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(msg, style: const TextStyle(color: Colors.white)),
+            backgroundColor: const Color(0xFFD97706),
+          ),
+        );
+      });
+    }
     if (mounted) setState(() {});
   }
 
@@ -595,6 +609,41 @@ class _DesktopShellState extends State<DesktopShell> {
                       ),
                     ],
                   ),
+                ),
+
+                // 時鐘偏移警示條 (伺服器 HTTP Date 與本機偏差 > 120s 時顯示)
+                ValueListenableBuilder<int?>(
+                  valueListenable: widget.configService.clockSkewNotifier,
+                  builder: (context, skewSec, _) {
+                    if (skewSec == null) return const SizedBox.shrink();
+                    return Container(
+                      margin: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: DesktopThemeTokens.amberWarn.withOpacity(0.14),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: DesktopThemeTokens.amberWarn.withOpacity(0.5)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.access_time_filled_rounded, color: DesktopThemeTokens.amberWarn, size: 18),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              '${i18n.t("clock_skew_title")}: ${i18n.t("clock_skew_desc")}',
+                              style: const TextStyle(color: Colors.white, fontSize: 12),
+                            ),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.close_rounded, color: Colors.white54, size: 16),
+                            constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                            padding: EdgeInsets.zero,
+                            onPressed: widget.configService.dismissClockSkewWarning,
+                          ),
+                        ],
+                      ),
+                    );
+                  },
                 ),
 
                 // 主內容視圖 (純桌面分家視圖)

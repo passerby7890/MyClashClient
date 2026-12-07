@@ -8,7 +8,11 @@ import 'node_model.dart';
 /// 路由設定檔生成器
 /// 將遠端節點資料整合轉換為符合核心規範之 YAML 設定檔
 class ConfigGenerator {
-  static final RegExp _whitespaceRegex = RegExp(r'[\r\n\t]+');
+  static final RegExp _whitespaceRegex = RegExp(r'[\x00-\x1F\x7F]+');
+  static final RegExp _rawControlCharsRegex = RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]+');
+
+  static String _stripRawControlChars(String raw) =>
+      raw.replaceAll(_rawControlCharsRegex, '');
 
   /// 範本 AST 快取：避免每次節點熱切換重新呼叫 `loadYaml` 解析 150KB+ 母體範本 (~200ms -> < 2ms)
   static String? _cachedTemplateSource;
@@ -85,6 +89,7 @@ class ConfigGenerator {
     }
 
     final allSanitizedNames = sanitizedNodes.map((n) => n.name).toList();
+    final allSanitizedNamesSet = allSanitizedNames.toSet();
     final targetNode = sanitizedNodes.firstWhere(
       (n) => n.name.trim() == selectedNodeName.trim() || n.id == selectedNodeName,
       orElse: () => sanitizedNodes.first,
@@ -106,7 +111,7 @@ class ConfigGenerator {
       } else {
         try {
           _templateParseCount++;
-          final loaded = loadYaml(templateYaml);
+          final loaded = loadYaml(_stripRawControlChars(templateYaml));
           if (loaded is Map) {
             final cleaned = _deepCleanYaml(loaded) as Map<String, dynamic>;
             _cachedTemplateSource = templateYaml;
@@ -143,11 +148,13 @@ class ConfigGenerator {
     buffer.writeln('geodata-loader: memconservative');
     buffer.writeln();
 
-    // 4. TUN 虛擬網卡配置 (僅於 TUN 模式時啟用，避免 Windows 規則/全域模式因無管理員或缺 wintun.dll 崩潰)
-    final bool isTun = routingMode.toLowerCase() == 'tun';
+    // 4. TUN 虛擬網卡配置 (支持 tun / tun:mixed / tun:gvisor，鎖定 1400 黃金 MTU)
+    final lowerMode = routingMode.toLowerCase();
+    final bool isTun = lowerMode == 'tun' || lowerMode.startsWith('tun:');
+    final String tunStack = lowerMode.endsWith(':gvisor') ? 'gvisor' : 'mixed';
     buffer.writeln('tun:');
     buffer.writeln('  enable: $isTun');
-    buffer.writeln('  stack: gvisor');
+    buffer.writeln('  stack: $tunStack');
     buffer.writeln('  mtu: 1400');
     buffer.writeln('  dns-hijack:');
     buffer.writeln('    - "any:53"');
@@ -184,26 +191,51 @@ class ConfigGenerator {
     finalDns['fake-ip-range'] = '198.18.0.1/16';
     finalDns['cache-algorithm'] = 'arc'; // 自適應高效快取算法，即時淘汰過期解析結果
 
-    // 清洗 fake-ip-filter (徹底移除 "*" 避免 Fake-IP 全面失效)
-    List<String> fakeIpFilters = [];
+    // 國內手機/桌面系統服務與連通性探測專屬 22 組避讓域名清單 (徹底解決聯通性誤判與 Fake-IP 劫持問題)
+    const domesticVendorFilters = [
+      '+.market.xiaomi.com',
+      'weatherapi.market.xiaomi.com',
+      '+.hicloud.com',
+      '+.vmall.com',
+      'connectivitycheck.platform.hicloud.com',
+      '+.heytapmobile.com',
+      '+.oppo.com',
+      '+.coloros.com',
+      '+.vivoglobal.com',
+      '+.vivo.com',
+      '+.meizu.com',
+      '*.lan',
+      '+.local',
+      '+.msftconnecttest.com',
+      '+.msftncsi.com',
+      'connectivitycheck.gstatic.com',
+      'time.*.com',
+      'ntp.*.com',
+      '+.stun.*',
+      'localhost.ptlogin2.qq.com',
+      '+.srv.nintendo.net',
+      '+.stun.playstation.net',
+    ];
+
+    // 清洗 fake-ip-filter (徹底移除 "*" 避免 Fake-IP 全面失效，並融合 22 組廠商避讓白名單)
+    final Set<String> mergedFakeIpFilters = {};
     if (finalDns['fake-ip-filter'] is List) {
-      fakeIpFilters = (finalDns['fake-ip-filter'] as List)
-          .map((e) => e.toString().trim())
-          .where((s) => s.isNotEmpty && s != '*')
-          .toList();
+      for (final item in (finalDns['fake-ip-filter'] as List)) {
+        final s = item.toString().trim();
+        if (s.isNotEmpty && s != '*') {
+          mergedFakeIpFilters.add(s);
+        }
+      }
     }
-    if (fakeIpFilters.isEmpty) {
-      fakeIpFilters = [
-        '*.lan',
-        '+.local',
-        '+.msftconnecttest.com',
-        '+.msftncsi.com',
-        'time.*.com',
-        'ntp.*.com',
-        '+.stun.*',
-      ];
+    mergedFakeIpFilters.addAll(domesticVendorFilters);
+    finalDns['fake-ip-filter'] = mergedFakeIpFilters.toList();
+
+    // 自動修補頂格誤寫之 fallback-filter
+    if (finalDns['fallback-filter'] == null &&
+        templateDoc != null &&
+        templateDoc['fallback-filter'] is Map) {
+      finalDns['fallback-filter'] = Map<String, dynamic>.from(templateDoc['fallback-filter'] as Map);
     }
-    finalDns['fake-ip-filter'] = fakeIpFilters;
 
     // 確保關鍵 DNS 伺服器配置存在 (防節點伺服器域名解析死鎖)
     if (finalDns['default-nameserver'] == null || (finalDns['default-nameserver'] as List).isEmpty) {
@@ -342,8 +374,8 @@ class ConfigGenerator {
               // 單節點切片：其餘 25 顆節點收斂替換為當前選中節點，杜絕 proxy not found！
               newProxies.add(effectiveSelectedName);
             } else {
-              // 全量模式：在全量清單中則保留，若不在則替換為選中節點
-              if (allSanitizedNames.contains(str)) {
+              // 全量模式：在全量清單中則保留，若不在則替換為選中節點 (O(1) Set 查詢防萬級節點退化)
+              if (allSanitizedNamesSet.contains(str)) {
                 newProxies.add(str);
               } else {
                 newProxies.add(effectiveSelectedName);
@@ -529,17 +561,31 @@ class ConfigGenerator {
     if (str.isEmpty) return true;
     if (str == 'true' || str == 'false' || str == 'null' || str == 'yes' || str == 'no') return true;
     const specialChars = [':', '{', '}', '[', ']', ',', '&', '*', '#', '?', '|', '-', '<', '>', '=', '!', '%', '@', '\\', '"', '\''];
-    return specialChars.any((c) => str.contains(c)) || str.startsWith(' ') || str.endsWith(' ');
+    if (specialChars.any((c) => str.contains(c)) || str.startsWith(' ') || str.endsWith(' ')) {
+      return true;
+    }
+    for (int i = 0; i < str.length; i++) {
+      final code = str.codeUnitAt(i);
+      if (code < 0x20 || code == 0x7F) return true;
+    }
+    return false;
   }
 
   static String _escape(String str) {
-    return str.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+    return str
+        .replaceAll(_rawControlCharsRegex, '')
+        .replaceAll('\\', '\\\\')
+        .replaceAll('"', '\\"')
+        .replaceAll('\r', '\\r')
+        .replaceAll('\n', '\\n')
+        .replaceAll('\t', '\\t');
   }
 
   /// 從傳入的 Clash/Mihomo YAML 字串中解析出節點清單 (具備髒資料過濾與重名消毒)
   static List<NodeModel> parseProxiesFromYaml(String yamlContent) {
     try {
-      final doc = loadYaml(yamlContent);
+      final sanitizedRaw = _stripRawControlChars(yamlContent);
+      final doc = loadYaml(sanitizedRaw);
       if (doc is! Map || doc['proxies'] is! List) {
         return [];
       }

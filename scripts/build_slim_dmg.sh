@@ -16,8 +16,8 @@ APP_BUNDLE="$BUILD_OUTPUT/$APP_NAME.app"
 
 APP_VER=$(grep 'version:' "$PROJECT_ROOT/pubspec.yaml" | head -n 1 | awk '{print $2}' | cut -d'+' -f1)
 APP_BUILD=$(grep 'version:' "$PROJECT_ROOT/pubspec.yaml" | head -n 1 | awk '{print $2}' | cut -d'+' -f2)
-if [ -z "$APP_VER" ]; then APP_VER="3.4.0"; fi
-if [ -z "$APP_BUILD" ]; then APP_BUILD="140"; fi
+if [ -z "$APP_VER" ]; then APP_VER="3.5.0"; fi
+if [ -z "$APP_BUILD" ]; then APP_BUILD="150"; fi
 
 DMG_NAME="TianheNetwork_v${APP_VER}_macOS.dmg"
 DMG_PATH="$DIST_DIR/$DMG_NAME"
@@ -32,7 +32,7 @@ echo "Version:         v$APP_VER (Build $APP_BUILD)"
 echo "=========================================="
 
 mkdir -p "$DIST_DIR"
-rm -f "$DIST_DIR"/*.dmg "$DIST_DIR"/*.app
+rm -rf "$DIST_DIR"/*.dmg "$DIST_DIR"/*.app
 
 # 1. 檢查並獲取 mihomo-darwin 內核 (Universal Apple Silicon + Intel)
 mkdir -p "$MIHOMO_DIR"
@@ -117,28 +117,54 @@ for db_file in Country.mmdb GeoIP.dat GeoSite.dat ASN.mmdb geoip.metadb; do
     fi
 done
 
-# 兼容舊路徑（使用 0 KB 軟連結 Symlink，實現 100% 雙向相容且零冗餘）
-echo "🔗 建立向後相容軟連結 (Symlink 零冗餘瘦身)..."
-APP_TOOLS_DIR="$APP_BUNDLE/Contents/Resources/tools/mihomo"
-mkdir -p "$APP_TOOLS_DIR"
-ln -sf "../../../MacOS/tianhe_engine" "$APP_TOOLS_DIR/mihomo"
-for db_file in Country.mmdb GeoIP.dat GeoSite.dat ASN.mmdb geoip.metadb; do
-    if [ -f "$MIHOMO_DIR/$db_file" ]; then
-        ln -sf "../../$db_file" "$APP_TOOLS_DIR/$db_file"
+if [ ! -d "$MIHOMO_DIR/ruleset" ]; then
+    echo "❌ 找不到預編譯 Zstd .mrs 規則集目錄: $MIHOMO_DIR/ruleset (Fail-Closed)"
+    exit 1
+fi
+mkdir -p "$APP_RES_DIR/runtime/ruleset" "$APP_RES_DIR/ruleset"
+cp -f "$MIHOMO_DIR/ruleset/"*.mrs "$APP_RES_DIR/runtime/ruleset/"
+cp -f "$MIHOMO_DIR/ruleset/"*.mrs "$APP_RES_DIR/ruleset/"
+MRS_COUNT=$(find "$APP_RES_DIR/runtime/ruleset" -maxdepth 1 -type f -name "*.mrs" | wc -l | tr -d ' ')
+if [ "$MRS_COUNT" -lt 10 ]; then
+    echo "❌ 嵌入之 .mrs 規則集數量不足 ($MRS_COUNT < 10)，拒絕產出斷網包 (Fail-Closed)"
+    exit 1
+fi
+for mrs_f in "$APP_RES_DIR/runtime/ruleset/"*.mrs; do
+    MAGIC_HEX=$(od -An -tx1 -N4 "$mrs_f" | tr -d ' \n')
+    if [ "$MAGIC_HEX" != "28b52ffd" ]; then
+        echo "❌ 規則集 Zstd 魔數校驗失敗 ($MAGIC_HEX != 28b52ffd): $mrs_f"
+        exit 1
     fi
 done
+echo "✅ 已嵌入並校驗 $MRS_COUNT 組 Zstd (.mrs) 規則集至 Contents/Resources/runtime/ruleset/ 與 Contents/Resources/ruleset/"
 
-# 5. 檔案體積極限瘦身 (剔除除錯暫存檔)
+# 5. 檔案體積極限瘦身 (剔除除錯暫存檔與舊式 tools symlink，確保 Apple 公證與 codesign 無殘缺，嚴守 Apple TN2206 零符號連結)
 echo "✂️ 正在進行二進位與資源極限瘦身..."
 find "$APP_BUNDLE" -name "*.dSYM" -exec rm -rf {} + 2>/dev/null || true
 find "$APP_BUNDLE" -name "*.pdb" -delete 2>/dev/null || true
+rm -rf "$APP_RES_DIR/tools" 2>/dev/null || true
 rm -f "$APP_BUNDLE/Contents/Frameworks/App.framework/Resources/kernel_blob.bin" 2>/dev/null || true
+APP_PATH="$APP_BUNDLE"
+BAD_SYMLINKS=$(find "$APP_PATH" -type l ! -exec test -e {} \; -print || true)
+if [ -n "$BAD_SYMLINKS" ]; then
+    echo "❌ 發現懸空 symlink 違反 Apple TN2206: $BAD_SYMLINKS"
+    exit 1
+fi
+# Extra TN2206 clean bundle check: zero residual symlinks under Resources/runtime
+if find "$APP_RES_DIR" -type l | grep -q .; then
+    echo "❌ Resources 下嚴禁殘留任何 symlink"
+    exit 1
+fi
 
-# 6. Ad-hoc 本地簽名 (確保 Gatekeeper 與 macOS 13/14/15 順暢執行)
-echo "🔏 正在執行 Ad-hoc 本機程式碼簽名..."
-codesign --force --sign - "$APP_BUNDLE/Contents/Frameworks/libtianhe_rust.dylib" 2>/dev/null || true
-codesign --force --sign - "$APP_BUNDLE/Contents/MacOS/tianhe_engine" 2>/dev/null || true
-codesign --force --deep --sign - "$APP_BUNDLE"
+# 6. Strict Bottom-Up Ad-hoc 簽名 (從內向外逐層簽名並驗簽，符合 Apple TN2206)
+echo "🔏 正在執行由內而外 Bottom-Up 程式碼簽名..."
+if [ -f "$APP_BUNDLE/Contents/Frameworks/libtianhe_rust.dylib" ]; then
+    codesign --force --sign - "$APP_BUNDLE/Contents/Frameworks/libtianhe_rust.dylib"
+fi
+codesign --force --sign - "$APP_BUNDLE/Contents/MacOS/tianhe_engine"
+find "$APP_BUNDLE/Contents/Frameworks" -maxdepth 2 \( -name "*.dylib" -o -name "*.framework" \) -print0 | xargs -0 -I{} codesign --force --sign - "{}"
+codesign --force --sign - "$APP_BUNDLE"
+codesign --verify --verbose=2 "$APP_BUNDLE"
 
 # 7. 打包封裝為標準拖拽式 DMG
 echo "💿 正在生成 $DMG_NAME 安裝映像檔..."

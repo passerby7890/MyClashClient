@@ -3,7 +3,7 @@
 
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
-import '../../../business/subscription/node_model.dart';
+import '../../business/subscription/node_model.dart';
 
 /// 全球地理節點元數據模型
 class WorldGeoItem {

@@ -458,6 +458,9 @@ class _HoloWorldMapHudPainter extends CustomPainter {
     } else if (node == null || node!.latencyMs == null) {
       latency = '-- ms';
       latencyColor = const Color(0xFF94A3B8); // 未測速時顯示次級銀灰，絕不造假寫死 42ms
+    } else if (node!.latencyMs == -2) {
+      latency = I18nService.instance.t('node_udp_test_after_connect');
+      latencyColor = const Color(0xFF38BDF8);
     } else if (node!.latencyMs! < 0) {
       latency = I18nService.instance.t('node_timeout');
       latencyColor = const Color(0xFFF43F5E); // 警告玫紅

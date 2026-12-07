@@ -100,7 +100,7 @@ pub unsafe extern "C" fn tianhe_free_string(ptr: *mut c_char) {
 /// 3. 取得引擎版本識別字串 (需由 Dart 端呼叫 tianhe_free_string 釋放)
 #[no_mangle]
 pub extern "C" fn tianhe_engine_version() -> *mut c_char {
-    to_c_string("3.4.0".to_string())
+    to_c_string("3.5.0".to_string())
 }
 
 /// 4. [VaultCrypto] AES-256-CBC 解密 (金鑰全程封鎖在機器指令與清零記憶體中)
@@ -284,13 +284,48 @@ pub extern "C" fn tianhe_assign_job_pid(pid: u32) -> bool {
     SysGuardian::assign_process_to_job(pid)
 }
 
-/// 16. [NetRacer + VaultCrypto] 全方位 DoH + OSS 並行搶答獲取遠端動態設定 JSON
+/// 15b. [SysGuardian] 原生清理孤兒引擎進程與被佔用之本地端口 (Win32 Toolhelp32 + IP Helper)
+#[no_mangle]
+pub extern "C" fn tianhe_kill_orphan_engine(port1: u16, port2: u16) -> bool {
+    let mut ports = Vec::with_capacity(2);
+    if port1 > 0 {
+        ports.push(port1);
+    }
+    if port2 > 0 {
+        ports.push(port2);
+    }
+    SysGuardian::kill_orphan_engines(&ports)
+}
+
+/// 15c. [SysGuardian] 原生檢查管理員權限 (Win32 TokenElevation)
+#[no_mangle]
+pub extern "C" fn tianhe_is_elevated() -> bool {
+    SysGuardian::is_elevated()
+}
+
+/// 15d. [SysGuardian] 原生開機自啟註冊表管理 (Win32 RegSetValueExW / RegDeleteValueW)
+#[no_mangle]
+pub unsafe extern "C" fn tianhe_set_autostart(enable: bool, exe_path_ptr: *const c_char) -> bool {
+    let exe_path = from_c_str(exe_path_ptr);
+    SysGuardian::set_autostart(enable, exe_path.as_deref())
+}
+
+/// 16. [NetRacer + VaultCrypto] 全方位 DoH + OSS 並行搶答獲取遠端動態設定 JSON (向後相容無參數版)
 #[no_mangle]
 pub extern "C" fn tianhe_resolve_remote_config() -> *mut c_char {
+    tianhe_resolve_remote_config_with_floor(0)
+}
+
+/// 17. [NetRacer + VaultCrypto] 帶單調遞增防回滾水位之 DoH + OSS 並行競速獲取遠端動態設定 JSON
+#[no_mangle]
+pub extern "C" fn tianhe_resolve_remote_config_with_floor(min_rev: u64) -> *mut c_char {
     let rt = get_runtime();
-    let res = rt.block_on(NetRacer::resolve_remote_config_parallel());
+    let res = rt.block_on(NetRacer::resolve_remote_config_parallel_with_floor(min_rev));
     match res {
         Ok(json_str) => json_ok(json_str),
         Err(e) => json_err(e),
     }
 }
+
+#[cfg(test)]
+pub(crate) static TEST_VAULT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

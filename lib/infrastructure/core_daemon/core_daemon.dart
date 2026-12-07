@@ -57,7 +57,7 @@ class CoreDaemon extends ChangeNotifier {
           }
         }
       });
-    } else if (!kIsWeb && (Platform.isMacOS || Platform.isWindows)) {
+    } else if (!kIsWeb && Platform.isMacOS) {
       MacosNativeProxy.instance.onUnexpectedExit = () {
         if (_state.isConnected || _state.isConnecting) {
           _stopTrafficPolling();
@@ -92,7 +92,7 @@ class CoreDaemon extends ChangeNotifier {
     _proxyMode = mode;
     _setState(_state.copyWith(proxyMode: mode));
 
-    if (_state.isConnected && !kIsWeb && (Platform.isMacOS || Platform.isWindows)) {
+    if (_state.isConnected && !kIsWeb && Platform.isMacOS) {
       try {
         final client = HttpClient()..connectionTimeout = const Duration(milliseconds: 400);
         client.findProxy = (uri) => 'DIRECT';
@@ -139,9 +139,10 @@ class CoreDaemon extends ChangeNotifier {
           throw Exception('系統網路隧道授權被拒絕或啟動失敗');
         }
       } else if (!kIsWeb &&
-          (Platform.isMacOS || Platform.isWindows) &&
+          Platform.isMacOS &&
           File(configPath).existsSync() &&
           !configPath.contains('mock')) {
+        await MacosNativeProxy.instance.prepareCoreWorkingDir();
         final success = await MacosNativeProxy.instance.startCore(
           configPath: configPath,
           selectedNode: selectedNode,
@@ -176,7 +177,7 @@ class CoreDaemon extends ChangeNotifier {
       if (!kIsWeb && Platform.isAndroid) {
         await Future.delayed(const Duration(milliseconds: 50));
         await _vpnChannel.invokeMethod('stopVpn');
-      } else if (!kIsWeb && (Platform.isMacOS || Platform.isWindows)) {
+      } else if (!kIsWeb && Platform.isMacOS) {
         await MacosNativeProxy.instance.stopCore();
       } else {
         await Future.delayed(const Duration(milliseconds: 300));
@@ -190,6 +191,12 @@ class CoreDaemon extends ChangeNotifier {
     }
   }
 
+  /// Rust 底層直接切換核心節點後，同步更新 Dart UI 核心狀態標籤
+  void markNodeSwitched(String nodeName) {
+    if (!_state.isConnected) return;
+    _setState(CoreState.connected(nodeName: nodeName));
+  }
+
   /// 快速切換連線節點 (毫秒級極速合併熱切換，純指標秒切)
   Future<void> switchNode(
     String nodeName, {
@@ -200,7 +207,7 @@ class CoreDaemon extends ChangeNotifier {
     if (!_state.isConnected) return;
     _setState(CoreState.connected(nodeName: nodeName));
 
-    if (!kIsWeb && (Platform.isMacOS || Platform.isWindows) && MacosNativeProxy.instance.isCoreRunning) {
+    if (!kIsWeb && Platform.isMacOS && MacosNativeProxy.instance.isCoreRunning) {
       await MacosNativeProxy.instance.switchProxyWithPayload(
         nodeName: nodeName,
         groupNames: groupNames,
@@ -262,10 +269,39 @@ class CoreDaemon extends ChangeNotifier {
     _setState(_state.copyWith(proxyMode: _proxyMode));
   }
 
-  /// Rust 底層直接切換核心節點後，同步更新 Dart UI 核心狀態標籤
-  void markNodeSwitched(String nodeName) {
-    if (!_state.isConnected) return;
-    _setState(CoreState.connected(nodeName: nodeName));
+  /// 真實重啟核心 (用於進出 TUN 虛擬網卡模式時，重新下發含 tun: enable 的完整配置)
+  Future<void> restartCore({
+    required String configPath,
+    required String selectedNode,
+  }) async {
+    if (_isTransitioning) return;
+    _isTransitioning = true;
+    _setState(CoreState.connecting(nodeName: selectedNode));
+    _stopTrafficPolling();
+
+    try {
+      if (!kIsWeb &&
+          Platform.isMacOS &&
+          File(configPath).existsSync() &&
+          !configPath.contains('mock')) {
+        await MacosNativeProxy.instance.prepareCoreWorkingDir();
+        final success = await MacosNativeProxy.instance.startCore(
+          configPath: configPath,
+          selectedNode: selectedNode,
+          secret: _controllerSecret,
+        );
+        if (!success) {
+          throw Exception('本地網路隧道核心重啟失敗');
+        }
+      }
+      _setState(CoreState.connected(nodeName: selectedNode));
+      _startTrafficPolling();
+    } catch (e) {
+      _setState(CoreState.error(ErrorSanitizer.sanitize(e)));
+      rethrow;
+    } finally {
+      _isTransitioning = false;
+    }
   }
 
   /// 重新載入設定檔
@@ -305,7 +341,7 @@ class CoreDaemon extends ChangeNotifier {
     _simulatedTotalUp = 0;
     _simulatedTotalDown = 0;
 
-    if (!kIsWeb && (Platform.isMacOS || Platform.isWindows) && MacosNativeProxy.instance.isCoreRunning) {
+    if (!kIsWeb && Platform.isMacOS && MacosNativeProxy.instance.isCoreRunning) {
       _windowsTrafficSub = MacosNativeProxy.instance.openTrafficStream().listen((stats) {
         if (!_state.isConnected) return;
         _currentTraffic = stats;

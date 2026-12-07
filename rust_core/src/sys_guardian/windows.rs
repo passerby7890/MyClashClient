@@ -3,9 +3,21 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::ptr;
 use std::sync::OnceLock;
-use windows_sys::Win32::Foundation::CloseHandle;
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
+    TCP_TABLE_OWNER_PID_LISTENER,
+};
 use windows_sys::Win32::Networking::WinInet::{
     InternetSetOptionW, INTERNET_OPTION_REFRESH, INTERNET_OPTION_SETTINGS_CHANGED,
+};
+use windows_sys::Win32::Networking::WinSock::AF_INET;
+use windows_sys::Win32::Security::{
+    GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+    TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
@@ -13,10 +25,13 @@ use windows_sys::Win32::System::JobObjects::{
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_DWORD,
-    REG_SZ,
+    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_DWORD, REG_SZ,
 };
-use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken, TerminateProcess,
+    WaitForSingleObject, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+};
 
 fn to_wide_null(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
@@ -142,4 +157,171 @@ pub fn assign_pid_to_job(pid: u32) -> bool {
         }
     }
     false
+}
+
+fn terminate_pid_gracefully(pid: u32) {
+    unsafe {
+        let proc_handle = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid);
+        if proc_handle != 0 {
+            let _ = TerminateProcess(proc_handle, 0);
+            let _ = WaitForSingleObject(proc_handle, 1200);
+            CloseHandle(proc_handle);
+        }
+    }
+}
+
+/// 以純 Win32 Toolhelp32 Snapshot + GetExtendedTcpTable 清理孤兒引擎與端口佔用（零 taskkill/netstat 子進程）
+pub fn kill_orphan_engines(ports: &[u16]) -> bool {
+    let legacy: String = [0x37u8, 0x33, 0x32, 0x35, 0x37, 0x35]
+        .iter()
+        .map(|b| (b ^ 0x5Au8) as char)
+        .collect();
+    let target_a = "tianhe_engine.exe".to_string();
+    let target_b = format!("{}.exe", legacy);
+    let target_c = format!("{}-windows-amd64.exe", legacy);
+
+    unsafe {
+        let self_pid = GetCurrentProcessId();
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot != INVALID_HANDLE_VALUE && snapshot != 0 {
+            let mut pe: PROCESSENTRY32W = std::mem::zeroed();
+            pe.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            if Process32FirstW(snapshot, &mut pe) != 0 {
+                loop {
+                    if pe.th32ProcessID != 0 && pe.th32ProcessID != self_pid {
+                        let end = pe
+                            .szExeFile
+                            .iter()
+                            .position(|&c| c == 0)
+                            .unwrap_or(pe.szExeFile.len());
+                        let name = String::from_utf16_lossy(&pe.szExeFile[..end]);
+                        if name.eq_ignore_ascii_case(&target_a)
+                            || name.eq_ignore_ascii_case(&target_b)
+                            || name.eq_ignore_ascii_case(&target_c)
+                        {
+                            terminate_pid_gracefully(pe.th32ProcessID);
+                        }
+                    }
+                    if Process32NextW(snapshot, &mut pe) == 0 {
+                        break;
+                    }
+                }
+            }
+            CloseHandle(snapshot);
+        }
+
+        if !ports.is_empty() {
+            let mut size: u32 = 0;
+            let _ = GetExtendedTcpTable(
+                ptr::null_mut(),
+                &mut size,
+                0,
+                AF_INET as u32,
+                TCP_TABLE_OWNER_PID_LISTENER,
+                0,
+            );
+            if size >= std::mem::size_of::<MIB_TCPTABLE_OWNER_PID>() as u32 {
+                let mut buf = vec![0u8; size as usize];
+                let status = GetExtendedTcpTable(
+                    buf.as_mut_ptr() as *mut _,
+                    &mut size,
+                    0,
+                    AF_INET as u32,
+                    TCP_TABLE_OWNER_PID_LISTENER,
+                    0,
+                );
+                if status == ERROR_SUCCESS {
+                    let table = &*(buf.as_ptr() as *const MIB_TCPTABLE_OWNER_PID);
+                    let count = table.dwNumEntries as usize;
+                    let required = std::mem::size_of::<u32>()
+                        .saturating_add(count.saturating_mul(std::mem::size_of::<MIB_TCPROW_OWNER_PID>()));
+                    if buf.len() >= required && count > 0 {
+                        let rows = std::slice::from_raw_parts(table.table.as_ptr(), count);
+                        for row in rows {
+                            let local_port = u16::from_be((row.dwLocalPort & 0xFFFF) as u16);
+                            if ports.contains(&local_port)
+                                && row.dwOwningPid != 0
+                                && row.dwOwningPid != self_pid
+                            {
+                                terminate_pid_gracefully(row.dwOwningPid);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+/// 以純 Win32 OpenProcessToken + GetTokenInformation 檢查管理員提權狀態（零 net session 子進程）
+pub fn is_current_process_elevated() -> bool {
+    unsafe {
+        let mut token = 0;
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let mut elevation: TOKEN_ELEVATION = std::mem::zeroed();
+        let mut ret_len: u32 = 0;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            &mut elevation as *mut _ as *mut _,
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        );
+        CloseHandle(token);
+        ok != 0 && elevation.TokenIsElevated != 0
+    }
+}
+
+/// 以純 Win32 Registry API 管理開機自啟（零 reg.exe 子進程）
+pub fn set_autostart_registry(enable: bool, exe_path: Option<&str>) -> bool {
+    let subkey = to_wide_null(r"Software\Microsoft\Windows\CurrentVersion\Run");
+    let val_name = to_wide_null("TianheNetwork");
+    let mut hkey: HKEY = 0;
+    unsafe {
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            KEY_SET_VALUE | KEY_QUERY_VALUE,
+            &mut hkey,
+        ) != ERROR_SUCCESS
+        {
+            return false;
+        }
+        let ok = if enable {
+            if let Some(p) = exe_path.filter(|s| !s.trim().is_empty()) {
+                let val = to_wide_null(&format!("\"{}\" --autostart", p.trim()));
+                RegSetValueExW(
+                    hkey,
+                    val_name.as_ptr(),
+                    0,
+                    REG_SZ,
+                    val.as_ptr() as *const u8,
+                    (val.len() * 2) as u32,
+                ) == ERROR_SUCCESS
+            } else {
+                false
+            }
+        } else {
+            let mut exists_type: u32 = 0;
+            let query_res = RegQueryValueExW(
+                hkey,
+                val_name.as_ptr(),
+                ptr::null_mut(),
+                &mut exists_type,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            );
+            if query_res != ERROR_SUCCESS {
+                true
+            } else {
+                RegDeleteValueW(hkey, val_name.as_ptr()) == ERROR_SUCCESS
+            }
+        };
+        RegCloseKey(hkey);
+        ok
+    }
 }

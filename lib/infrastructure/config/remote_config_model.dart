@@ -4,18 +4,27 @@ import 'dart:convert';
 import '../../core/constants/app_constants.dart';
 
 /// 遠端動態配置資料模型
-/// 由加密配置端點解析之 Base64 或 AES 解密後還原產生
+/// 由 AES-256-CBC 解密與 Ed25519 驗簽後還原產生
 class RemoteConfigModel {
+  final int configRev;
+  final String? kid;
   final String apiDomain;
   final List<String> backupApiDomains;
   final String latestVersion;
   final String minVersion;
+  final String? manifestUrl;
   final String? apkUrl;
+  final List<String> apkUrls;
   final String? exeUrl;
+  final List<String> exeUrls;
   final String? dmgUrl;
+  final List<String> dmgUrls;
+  final String? portableUrl;
+  final List<String> portableUrls;
   final String? apkSha256;
   final String? exeSha256;
   final String? dmgSha256;
+  final String? portableSha256;
   final String? signature;
   final String? changelog;
   final String? websiteUrl;
@@ -32,16 +41,25 @@ class RemoteConfigModel {
   final dynamic bootstrapProxy;
 
   const RemoteConfigModel({
+    this.configRev = 0,
+    this.kid,
     required this.apiDomain,
     this.backupApiDomains = const [],
     required this.latestVersion,
     required this.minVersion,
+    this.manifestUrl,
     this.apkUrl,
+    this.apkUrls = const [],
     this.exeUrl,
+    this.exeUrls = const [],
     this.dmgUrl,
+    this.dmgUrls = const [],
+    this.portableUrl,
+    this.portableUrls = const [],
     this.apkSha256,
     this.exeSha256,
     this.dmgSha256,
+    this.portableSha256,
     this.signature,
     this.changelog,
     this.websiteUrl,
@@ -69,7 +87,6 @@ class RemoteConfigModel {
       if (trimmed.endsWith('/api/v1')) {
         trimmed = trimmed.substring(0, trimmed.length - 7);
       }
-      // 確保門戶靜態網站絕不被誤當成 API 網域使用
       if (trimmed.isNotEmpty &&
           !list.contains(trimmed) &&
           !trimmed.contains(_portalHost)) {
@@ -86,22 +103,51 @@ class RemoteConfigModel {
     return list;
   }
 
-  /// 從 JSON Map 建構 (相容標準格式與動態配置格式)
+  List<String> get allApkUrls => _mergeUniqueUrls(apkUrl, apkUrls);
+  List<String> get allExeUrls => _mergeUniqueUrls(exeUrl, exeUrls);
+  List<String> get allDmgUrls => _mergeUniqueUrls(dmgUrl, dmgUrls);
+  List<String> get allPortableUrls =>
+      _mergeUniqueUrls(portableUrl, portableUrls);
+
+  static List<String> _mergeUniqueUrls(String? primary, List<String> mirrors) {
+    final out = <String>[];
+    void addIfValid(String? raw) {
+      final t = raw?.trim() ?? '';
+      if (t.isNotEmpty && !out.contains(t)) {
+        out.add(t);
+      }
+    }
+
+    addIfValid(primary);
+    for (final m in mirrors) {
+      addIfValid(m);
+    }
+    return out;
+  }
+
+  /// 從 JSON Map 建構 (相容標準配置與動態路線配置格式)
   factory RemoteConfigModel.fromJson(Map<String, dynamic> json) {
-    List<String> parseBackups(dynamic raw) {
+    List<String> parseStringList(dynamic raw) {
       if (raw is List) {
-        return raw.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
+        return raw
+            .map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList();
+      }
+      if (raw is String && raw.trim().isNotEmpty) {
+        return [raw.trim()];
       }
       return [];
     }
 
     final hostSource = json['host_source']?.toString().trim();
-    final hosts = parseBackups(json['hosts']);
+    final hosts = parseStringList(json['hosts']);
 
-    String apiDomain = json['api_domain'] as String? ?? '';
-    List<String> backupApiDomains = parseBackups(json['backup_api_domains']);
+    String apiDomain = (json['api_domain'] as String?)?.trim() ?? '';
+    List<String> backupApiDomains =
+        parseStringList(json['backup_api_domains']);
 
-    // hosts 陣列為真實 API 伺服器，host_source 為官網前台
+    // hosts 陣列為真實後端 API 節點，host_source 為前台門戶
     if (apiDomain.isEmpty && hosts.isNotEmpty) {
       apiDomain = hosts.first;
       final remainingHosts = hosts.sublist(1);
@@ -110,7 +156,9 @@ class RemoteConfigModel {
           backupApiDomains.add(h);
         }
       }
-    } else if (apiDomain.isEmpty && hostSource != null && hostSource.isNotEmpty) {
+    } else if (apiDomain.isEmpty &&
+        hostSource != null &&
+        hostSource.isNotEmpty) {
       if (!hostSource.contains(_portalHost)) {
         apiDomain = hostSource;
       }
@@ -135,17 +183,51 @@ class RemoteConfigModel {
       return val.toString() == '1' || val.toString().toLowerCase() == 'true';
     }
 
+    int parseRev(dynamic val) {
+      if (val is int) return val;
+      if (val is num) return val.toInt();
+      return int.tryParse(val?.toString() ?? '') ?? 0;
+    }
+
+    final parsedApkUrls = parseStringList(json['apk_urls']);
+    final parsedExeUrls = parseStringList(json['exe_urls'] ?? json['win_urls']);
+    final parsedDmgUrls = parseStringList(json['dmg_urls'] ?? json['mac_urls']);
+    final parsedPortableUrls = parseStringList(json['portable_urls']);
+
+    final rawApkUrl = (json['apk_url'] ?? json['UpdateUrl']) as String?;
+    final rawExeUrl = (json['exe_url'] ??
+        json['win_url'] ??
+        json['windows_url'] ??
+        json['exeUrl']) as String?;
+    final rawDmgUrl = (json['dmg_url'] ??
+        json['mac_url'] ??
+        json['macos_url'] ??
+        json['dmgUrl']) as String?;
+    final rawPortableUrl =
+        (json['portable_url'] ?? json['portableUrl']) as String?;
+
     return RemoteConfigModel(
+      configRev: parseRev(json['config_rev']),
+      kid: (json['kid'] as String?)?.trim(),
       apiDomain: apiDomain,
       backupApiDomains: backupApiDomains,
       latestVersion: json['latest_version'] as String? ?? '1.0.0',
       minVersion: json['min_version'] as String? ?? '1.0.0',
-      apkUrl: (json['apk_url'] ?? json['UpdateUrl']) as String?,
-      exeUrl: (json['exe_url'] ?? json['win_url'] ?? json['windows_url'] ?? json['exeUrl']) as String?,
-      dmgUrl: (json['dmg_url'] ?? json['mac_url'] ?? json['macos_url'] ?? json['dmgUrl']) as String?,
+      manifestUrl: (json['manifest_url'] ?? json['manifestUrl']) as String?,
+      apkUrl: rawApkUrl ?? (parsedApkUrls.isNotEmpty ? parsedApkUrls.first : null),
+      apkUrls: parsedApkUrls,
+      exeUrl: rawExeUrl ?? (parsedExeUrls.isNotEmpty ? parsedExeUrls.first : null),
+      exeUrls: parsedExeUrls,
+      dmgUrl: rawDmgUrl ?? (parsedDmgUrls.isNotEmpty ? parsedDmgUrls.first : null),
+      dmgUrls: parsedDmgUrls,
+      portableUrl: rawPortableUrl ??
+          (parsedPortableUrls.isNotEmpty ? parsedPortableUrls.first : null),
+      portableUrls: parsedPortableUrls,
       apkSha256: (json['apk_sha256'] ?? json['sha256']) as String?,
       exeSha256: json['exe_sha256'] as String?,
       dmgSha256: (json['dmg_sha256'] ?? json['mac_sha256']) as String?,
+      portableSha256:
+          (json['portable_sha256'] ?? json['portableSha256']) as String?,
       signature: (json['sig'] ?? json['signature']) as String?,
       changelog: json['changelog'] as String?,
       websiteUrl: hostSource ?? (json['website_url'] as String?),
@@ -163,21 +245,82 @@ class RemoteConfigModel {
     );
   }
 
+  /// 合併已通過 Ed25519 驗簽的遠端更新 Manifest (補充多鏡像、SHA-256 與完整更新日誌)
+  RemoteConfigModel mergeSignedManifest(RemoteConfigModel manifest) {
+    final nextApkUrls = manifest.allApkUrls.isNotEmpty ? manifest.allApkUrls : allApkUrls;
+    final nextExeUrls = manifest.allExeUrls.isNotEmpty ? manifest.allExeUrls : allExeUrls;
+    final nextDmgUrls = manifest.allDmgUrls.isNotEmpty ? manifest.allDmgUrls : allDmgUrls;
+    final nextPortableUrls = manifest.allPortableUrls.isNotEmpty
+        ? manifest.allPortableUrls
+        : allPortableUrls;
+
+    return RemoteConfigModel(
+      configRev: configRev > manifest.configRev ? configRev : manifest.configRev,
+      kid: kid ?? manifest.kid,
+      apiDomain: apiDomain,
+      backupApiDomains: backupApiDomains,
+      latestVersion:
+          manifest.latestVersion != '1.0.0' ? manifest.latestVersion : latestVersion,
+      minVersion: manifest.minVersion != '1.0.0' ? manifest.minVersion : minVersion,
+      manifestUrl: manifestUrl ?? manifest.manifestUrl,
+      apkUrl: manifest.apkUrl ?? apkUrl ?? (nextApkUrls.isNotEmpty ? nextApkUrls.first : null),
+      apkUrls: nextApkUrls,
+      exeUrl: manifest.exeUrl ?? exeUrl ?? (nextExeUrls.isNotEmpty ? nextExeUrls.first : null),
+      exeUrls: nextExeUrls,
+      dmgUrl: manifest.dmgUrl ?? dmgUrl ?? (nextDmgUrls.isNotEmpty ? nextDmgUrls.first : null),
+      dmgUrls: nextDmgUrls,
+      portableUrl: manifest.portableUrl ??
+          portableUrl ??
+          (nextPortableUrls.isNotEmpty ? nextPortableUrls.first : null),
+      portableUrls: nextPortableUrls,
+      apkSha256: manifest.apkSha256 ?? apkSha256,
+      exeSha256: manifest.exeSha256 ?? exeSha256,
+      dmgSha256: manifest.dmgSha256 ?? dmgSha256,
+      portableSha256: manifest.portableSha256 ?? portableSha256,
+      signature: signature ?? manifest.signature,
+      changelog: (manifest.changelog != null && manifest.changelog!.trim().isNotEmpty)
+          ? manifest.changelog
+          : changelog,
+      websiteUrl: websiteUrl,
+      appName: appName,
+      customerUrl: customerUrl,
+      crispId: crispId,
+      inviteLink: inviteLink,
+      enableNotice: enableNotice,
+      enableExchange: enableExchange,
+      enableTrafficDetails: enableTrafficDetails,
+      enableOnlineTicket: enableOnlineTicket,
+      carouselItems: carouselItems,
+      campusHosts: campusHosts,
+      bootstrapProxy: bootstrapProxy,
+    );
+  }
+
   /// 從 JSON 字串反序列化
   factory RemoteConfigModel.fromRawJson(String str) =>
       RemoteConfigModel.fromJson(json.decode(str) as Map<String, dynamic>);
 
   /// 序列化為 JSON Map
   Map<String, dynamic> toJson() => {
+        'config_rev': configRev,
+        if (kid != null) 'kid': kid,
         'api_domain': apiDomain,
         'backup_api_domains': backupApiDomains,
         'latest_version': latestVersion,
         'min_version': minVersion,
+        if (manifestUrl != null) 'manifest_url': manifestUrl,
         'apk_url': apkUrl,
+        if (apkUrls.isNotEmpty) 'apk_urls': apkUrls,
         'exe_url': exeUrl,
+        if (exeUrls.isNotEmpty) 'exe_urls': exeUrls,
         'dmg_url': dmgUrl,
+        if (dmgUrls.isNotEmpty) 'dmg_urls': dmgUrls,
+        if (portableUrl != null) 'portable_url': portableUrl,
+        if (portableUrls.isNotEmpty) 'portable_urls': portableUrls,
         'apk_sha256': apkSha256,
         'exe_sha256': exeSha256,
+        'dmg_sha256': dmgSha256,
+        if (portableSha256 != null) 'portable_sha256': portableSha256,
         'sig': signature,
         'changelog': changelog,
         'host_source': websiteUrl,
@@ -198,7 +341,7 @@ class RemoteConfigModel {
   /// 序列化為 JSON 字串
   String toRawJson() => json.encode(toJson());
 
-  /// 判定是否有新版本 (以語意化版本號比對，如 1.2.0 > 1.1.0)
+  /// 判定是否有新版本 (以語意化版本號比對，如 3.5.0 > 3.4.0)
   bool hasNewVersion(String currentVersion) {
     return _compareVersions(latestVersion, currentVersion) > 0;
   }
@@ -208,8 +351,6 @@ class RemoteConfigModel {
     return _compareVersions(currentVersion, minVersion) < 0;
   }
 
-  /// 語意化版本比對輔助函式
-  /// 回傳值: 1 表示 v1 > v2; -1 表示 v1 < v2; 0 表示相等
   static int _compareVersions(String v1, String v2) {
     final cleanV1 = v1.replaceAll(RegExp(r'[^0-9.]'), '');
     final cleanV2 = v2.replaceAll(RegExp(r'[^0-9.]'), '');
@@ -227,14 +368,22 @@ class RemoteConfigModel {
     return 0;
   }
 
-  static String get _portalHost =>
-      AppConstants.officialWebsiteUrl.replaceAll('https://', '').replaceAll('http://', '').replaceAll('/', '');
+  static String get _portalHost => AppConstants.officialWebsiteUrl
+      .replaceAll('https://', '')
+      .replaceAll('http://', '')
+      .replaceAll('/', '');
 
   /// 兜底靜態配置 (當 DoH 與本機快取均不存在時的緊急降級配置)
   factory RemoteConfigModel.fallback({required List<String> fallbackDomains}) {
-    final validDomains = fallbackDomains.where((d) => !d.contains(_portalHost)).toList();
-    final primary = validDomains.isNotEmpty ? validDomains.first : (AppConstants.fallbackApiDomains.isNotEmpty ? AppConstants.fallbackApiDomains.first : '');
-    final backups = validDomains.length > 1 ? validDomains.sublist(1) : <String>[];
+    final validDomains =
+        fallbackDomains.where((d) => !d.contains(_portalHost)).toList();
+    final primary = validDomains.isNotEmpty
+        ? validDomains.first
+        : (AppConstants.fallbackApiDomains.isNotEmpty
+            ? AppConstants.fallbackApiDomains.first
+            : '');
+    final backups =
+        validDomains.length > 1 ? validDomains.sublist(1) : <String>[];
     return RemoteConfigModel(
       apiDomain: primary,
       backupApiDomains: backups,
@@ -247,6 +396,6 @@ class RemoteConfigModel {
 
   @override
   String toString() {
-    return 'RemoteConfigModel(latestVersion: $latestVersion, minVersion: $minVersion, routes: ${allApiDomains.length})';
+    return 'RemoteConfigModel(rev: $configRev, latestVersion: $latestVersion, minVersion: $minVersion, routes: ${allApiDomains.length})';
   }
 }

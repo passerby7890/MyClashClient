@@ -965,7 +965,9 @@ class _NodeSelectorModalState extends State<NodeSelectorModal> {
       child: Text(
         node.latencyMs == null
             ? '-- ms'
-            : (node.latencyMs! < 0 ? i18n.t('node_timeout') : '${node.latencyMs} ms'),
+            : (node.latencyMs == -2
+                ? i18n.t('node_udp_test_after_connect')
+                : (node.latencyMs! < 0 ? i18n.t('node_timeout') : '${node.latencyMs} ms')),
         style: TextStyle(
           color: color,
           fontSize: 11,

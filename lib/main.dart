@@ -17,7 +17,7 @@ import 'presentation/splash/splash_screen.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // 初始化 Rust 原生安全與高速引擎 (libtianhe_rust.dylib)
+  // 初始化 Rust 原生安全與高速引擎 (libtianhe_rust.dylib v3.5.0)
   TianheRustBridge.instance.init();
 
   // Release 模式下強制靜默日誌，確保零敏感資訊洩漏至系統日誌
@@ -26,7 +26,7 @@ void main() async {
   }
 
   // macOS 冷啟動排雷：主動將代理狀態歸零並清理孤兒進程，100% 杜絕殘留導致斷網
-  if (!kIsWeb && (Platform.isMacOS || Platform.isWindows)) {
+  if (!kIsWeb && Platform.isMacOS) {
     try {
       await MacosNativeProxy.instance.disableSystemProxy();
     } catch (_) {}

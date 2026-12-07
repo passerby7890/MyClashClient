@@ -155,7 +155,7 @@ proxies:
         dioClient: dioClient,
         coreDaemon: coreDaemon,
         isTestMode: true,
-      );
+      )..debugPingHandler = (n) async => 25 + (n.id.hashCode.abs() % 60);
 
       // 載入 5 顆測試節點
       const sampleYaml = '''
@@ -404,7 +404,7 @@ proxies:
     });
 
     test('【第 16 輪：黃金封包執行檔名稱規範檢測】', () {
-      final portableDir = Directory('dist_windows/TianheNetwork_v3.0.8_Portable');
+      final portableDir = Directory('dist_windows/TianheNetwork_v3.5.0_Portable');
       if (portableDir.existsSync()) {
         final flclashExe = File('${portableDir.path}/flclash_v2board_client.exe');
         // 驗證若存在打包目錄，舊執行檔將被徹底清理

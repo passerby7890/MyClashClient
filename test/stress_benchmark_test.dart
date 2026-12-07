@@ -98,7 +98,7 @@ void main() {
         coreDaemon: coreDaemon,
         storageService: mockStorage,
         isTestMode: true,
-      );
+      )..debugPingHandler = (n) async => 20 + (n.id.hashCode.abs() % 80);
     });
 
     test('1. 極限高頻節點切換壓力測試 (1,000 次連續切換性能基準)', () async {

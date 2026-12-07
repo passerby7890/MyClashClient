@@ -28,19 +28,60 @@ UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 DIST_MAC.mkdir(parents=True, exist_ok=True)
 
 def get_github_token():
+    for env_name in ("GITHUB_TOKEN", "GH_TOKEN"):
+        val = os.environ.get(env_name, "").strip()
+        if val:
+            return val
+
+    import urllib.parse
+    import subprocess
+    cred_candidates = [
+        Path.home() / ".git-credentials",
+        Path("/home/agyrunner/.git-credentials"),
+        Path("/root/.git-credentials"),
+    ]
+    for cred_path in cred_candidates:
+        if cred_path.exists():
+            try:
+                for line in cred_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    line = line.strip()
+                    if "github.com" in line and "://" in line and "@" in line:
+                        pw = urllib.parse.urlparse(line).password
+                        if pw:
+                            return pw
+            except Exception:
+                pass
+
+    try:
+        res = subprocess.run(
+            ["git", "credential", "fill"],
+            input="protocol=https\nhost=github.com\n\n",
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if res.returncode == 0:
+            for line in res.stdout.splitlines():
+                if line.startswith("password="):
+                    pw = line.split("=", 1)[1].strip()
+                    if pw:
+                        return pw
+    except Exception:
+        pass
+
     git_cfg = (WORKSPACE_MAC / ".git" / "config").read_text(encoding="utf-8")
     m = re.search(r"github_pat_[A-Za-z0-9_]+", git_cfg)
     if not m:
         m = re.search(r"ghp_[A-Za-z0-9_]+", git_cfg)
     if not m:
-        raise ValueError("無法在 .git/config 中找到 GitHub Token！")
+        raise ValueError("無法找到有效的 GitHub Token！")
     return m.group(0)
 
 def api_request(url, token, method="GET", data=None):
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
-        "User-Agent": "Tianhe-CI-Manager/3.4.0"
+        "User-Agent": "Tianhe-CI-Manager/3.5.0"
     }
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     with urllib.request.urlopen(req, timeout=30) as resp:
@@ -66,7 +107,7 @@ def download_artifact_zip(artifact_id, dest_zip, token):
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
-        "User-Agent": "Tianhe-CI-Manager/3.4.0"
+        "User-Agent": "Tianhe-CI-Manager/3.5.0"
     }
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, hdrs, newurl):
@@ -84,7 +125,7 @@ def download_artifact_zip(artifact_id, dest_zip, token):
             raise
 
     dl_url = redirect_url if redirect_url else url
-    dl_headers = {"User-Agent": "Tianhe-CI-Manager/3.4.0"}
+    dl_headers = {"User-Agent": "Tianhe-CI-Manager/3.5.0"}
     if not redirect_url:
         dl_headers["Authorization"] = f"Bearer {token}"
 

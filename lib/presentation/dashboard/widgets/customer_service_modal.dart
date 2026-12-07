@@ -1,5 +1,6 @@
 // lib/presentation/dashboard/widgets/customer_service_modal.dart
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
@@ -13,9 +14,11 @@ import '../../../business/auth/auth_manager.dart';
 import '../../../business/auth/user_model.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/i18n/i18n_service.dart';
+import '../../../core/network/dio_client.dart';
 import '../../../core/utils/error_sanitizer.dart';
 import '../../../core/storage/secure_storage_service.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../profile/ticket_screen.dart';
 
 /// 天河網絡 Crisp 在線客服模態元件 (CustomerServiceModal)
 /// 具備：
@@ -27,11 +30,13 @@ import '../../../core/theme/app_theme.dart';
 class CustomerServiceModal extends StatefulWidget {
   final String? crispId;
   final UserModel? user;
+  final DioClient? dioClient;
 
   const CustomerServiceModal({
     super.key,
     this.crispId,
     this.user,
+    this.dioClient,
   });
 
   static const String _kLastUserEmailKey = 'crisp_last_user_email';
@@ -77,7 +82,9 @@ class CustomerServiceModal extends StatefulWidget {
     String? crispId,
     UserModel? user,
     AuthManager? authManager,
+    DioClient? dioClient,
   }) async {
+    final effectiveDio = dioClient ?? authManager?.dioClient;
     UserModel? effectiveUser = user ?? authManager?.state.user;
     if (effectiveUser == null || effectiveUser.email.trim().isEmpty) {
       try {
@@ -134,6 +141,7 @@ class CustomerServiceModal extends StatefulWidget {
         builder: (_) => CustomerServiceModal(
           crispId: crispId,
           user: effectiveUser,
+          dioClient: effectiveDio,
         ),
       ),
     );
@@ -148,6 +156,7 @@ class _CustomerServiceModalState extends State<CustomerServiceModal> {
   bool _isLoading = true;
   String? _errorMessage;
   late final String _chatUrl;
+  Timer? _loadTimeoutTimer;
 
   @override
   void initState() {
@@ -156,7 +165,26 @@ class _CustomerServiceModalState extends State<CustomerServiceModal> {
       crispId: widget.crispId,
       user: widget.user,
     );
+    _startLoadTimeoutGuard();
     _initWebView();
+  }
+
+  void _startLoadTimeoutGuard() {
+    _loadTimeoutTimer?.cancel();
+    _loadTimeoutTimer = Timer(const Duration(seconds: 9), () {
+      if (mounted && _isLoading) {
+        setState(() {
+          _isLoading = false;
+          _errorMessage ??= I18nService.instance.t('crisp_embed_load_failed');
+        });
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _loadTimeoutTimer?.cancel();
+    super.dispose();
   }
 
   Future<void> _initWebView() async {
@@ -171,9 +199,11 @@ class _CustomerServiceModalState extends State<CustomerServiceModal> {
         ..setNavigationDelegate(
           NavigationDelegate(
             onPageStarted: (String url) {
+              _startLoadTimeoutGuard();
               if (mounted) setState(() => _isLoading = true);
             },
             onPageFinished: (String url) async {
+              _loadTimeoutTimer?.cancel();
               if (mounted) setState(() => _isLoading = false);
               // 第二重保障：頁面載入完成後透過 JS SDK 注入用戶信箱、暱稱與套餐詳情
               if (widget.user != null &&
@@ -182,6 +212,7 @@ class _CustomerServiceModalState extends State<CustomerServiceModal> {
               }
             },
             onWebResourceError: (WebResourceError error) {
+              _loadTimeoutTimer?.cancel();
               if (mounted) {
                 setState(() {
                   _errorMessage = ErrorSanitizer.sanitize(error.description);
@@ -400,6 +431,26 @@ class _CustomerServiceModalState extends State<CustomerServiceModal> {
                             horizontal: 20, vertical: 12),
                       ),
                     ),
+                    if (widget.dioClient != null) ...[
+                      const SizedBox(height: 12),
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          Navigator.of(context).pushReplacement(
+                            MaterialPageRoute(
+                              builder: (_) => TicketScreen(dioClient: widget.dioClient!),
+                            ),
+                          );
+                        },
+                        icon: const Icon(Icons.confirmation_number_outlined, size: 18),
+                        label: Text(i18n.t('crisp_fallback_ticket')),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          side: const BorderSide(color: AppTheme.darkBorder),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 20, vertical: 12),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),

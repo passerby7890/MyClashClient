@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import '../constants/app_constants.dart';
 import '../utils/error_sanitizer.dart';
+import 'tls_policy.dart';
 import '../../infrastructure/config/app_config_service.dart';
 
 /// 安全 HTTP 客戶端 (基於 Dio 封裝)
@@ -42,17 +43,18 @@ class DioClient {
             final client = HttpClient();
             // 🛡️ 絕招一：禁止系統 HTTP 代理 (強制 DIRECT 直連，無視系統代理 / Fiddler / Charles 抓包)
             client.findProxy = (uri) => 'DIRECT';
-            client.badCertificateCallback = (X509Certificate cert, String host, int port) => true;
+            client.badCertificateCallback =
+                (X509Certificate cert, String host, int port) => TlsPolicy.isIpLiteralHost(host);
             return client;
           },
         );
       }
     }
 
-    // 注入動態 BaseUrl 攔截器，確保每次請求皆使用當前最新生效的 API 網域
+    // 注入動態 BaseUrl、時鐘偏移偵測與 force_direct 直連攔截器
     _dio.interceptors.add(
       InterceptorsWrapper(
-        onRequest: (options, handler) {
+        onRequest: (options, handler) async {
           if (!options.path.startsWith('http')) {
             var base = _configService.currentApiDomain.trim();
             while (base.endsWith('/')) {
@@ -63,9 +65,24 @@ class DioClient {
             }
             options.baseUrl = base;
           }
+          if (options.extra['force_direct'] == true && _useRescueProxy && !kIsWeb) {
+            try {
+              final directResp = await _getDirectDio().fetch(options);
+              _configService.recordServerDateHeader(directResp.headers.value('date'));
+              return handler.resolve(directResp);
+            } on DioException catch (e) {
+              _configService.recordServerDateHeader(e.response?.headers.value('date'));
+              return handler.reject(e, true);
+            } catch (_) {}
+          }
           return handler.next(options);
         },
+        onResponse: (response, handler) {
+          _configService.recordServerDateHeader(response.headers.value('date'));
+          return handler.next(response);
+        },
         onError: (DioException err, handler) async {
+          _configService.recordServerDateHeader(err.response?.headers.value('date'));
           final statusCode = err.response?.statusCode;
           final isFailoverError = err.type == DioExceptionType.connectionTimeout ||
               err.type == DioExceptionType.connectionError ||
@@ -139,9 +156,38 @@ class DioClient {
   /// 取得底層 Dio 實例
   Dio get dio => _dio;
 
-  /// 新增攔截器 (如 AuthInterceptor)
+  /// 新增攔截器 (如 AuthInterceptor) - 插入於直連分發層之前，確保 force_direct 請求仍帶完整憑證 Header
   void addInterceptor(Interceptor interceptor) {
-    _dio.interceptors.add(interceptor);
+    final insertIdx = _dio.interceptors.isNotEmpty ? _dio.interceptors.length - 1 : 0;
+    _dio.interceptors.insert(insertIdx, interceptor);
+  }
+
+  Dio? _directBypassDio;
+  Dio _getDirectDio() {
+    if (_directBypassDio != null) return _directBypassDio!;
+    final direct = Dio(
+      BaseOptions(
+        baseUrl: _configService.currentApiDomain,
+        connectTimeout: _dio.options.connectTimeout,
+        receiveTimeout: _dio.options.receiveTimeout,
+        sendTimeout: _dio.options.sendTimeout,
+        headers: Map<String, dynamic>.from(_dio.options.headers),
+        responseType: ResponseType.json,
+      ),
+    );
+    if (!kIsWeb) {
+      direct.httpClientAdapter = IOHttpClientAdapter(
+        createHttpClient: () {
+          final client = HttpClient();
+          client.findProxy = (uri) => 'DIRECT';
+          client.badCertificateCallback =
+              (X509Certificate cert, String host, int port) => TlsPolicy.isIpLiteralHost(host);
+          return client;
+        },
+      );
+    }
+    _directBypassDio = direct;
+    return direct;
   }
 
   bool _useRescueProxy = false;
@@ -154,7 +200,8 @@ class DioClient {
     _dio.httpClientAdapter = IOHttpClientAdapter(
       createHttpClient: () {
         final client = HttpClient();
-        client.badCertificateCallback = (X509Certificate cert, String host, int port) => true;
+        client.badCertificateCallback =
+            (X509Certificate cert, String host, int port) => TlsPolicy.isIpLiteralHost(host);
         if (enable) {
           client.findProxy = (uri) => 'PROXY 127.0.0.1:7890';
         } else {

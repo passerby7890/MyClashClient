@@ -44,17 +44,7 @@ class NativeUrlOpener {
       }
     }
 
-    // 2. Windows 端：原生 cmd /c start
-    if (Platform.isWindows) {
-      try {
-        await Process.run('cmd', ['/c', 'start', '', cleanUrl], runInShell: true);
-        return true;
-      } catch (e) {
-        debugPrint('Windows Process.run cmd start failed: $e');
-      }
-    }
-
-    // 3. 次選使用 url_launcher
+    // 2. 次選使用 url_launcher
     try {
       final uri = Uri.tryParse(cleanUrl);
       if (uri != null) {

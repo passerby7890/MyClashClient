@@ -23,6 +23,9 @@ typedef _TianheStrToStrDart = Pointer<Utf8> Function(Pointer<Utf8>);
 typedef _TianheNoArgToStrC = Pointer<Utf8> Function();
 typedef _TianheNoArgToStrDart = Pointer<Utf8> Function();
 
+typedef _TianheResolveWithFloorC = Pointer<Utf8> Function(Uint64);
+typedef _TianheResolveWithFloorDart = Pointer<Utf8> Function(int);
+
 typedef _TianheRaceAndVaultC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>);
 typedef _TianheRaceAndVaultDart = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>);
 
@@ -44,10 +47,19 @@ typedef _TianheSetProxyDart = bool Function(bool, int);
 typedef _TianheAssignPidC = Bool Function(Uint32);
 typedef _TianheAssignPidDart = bool Function(int);
 
+typedef _TianheKillOrphanC = Bool Function(Uint16, Uint16);
+typedef _TianheKillOrphanDart = bool Function(int, int);
+
+typedef _TianheIsElevatedC = Bool Function();
+typedef _TianheIsElevatedDart = bool Function();
+
+typedef _TianheSetAutoStartC = Bool Function(Bool, Pointer<Utf8>);
+typedef _TianheSetAutoStartDart = bool Function(bool, Pointer<Utf8>);
+
 typedef _TianheBoolPathC = Bool Function(Pointer<Utf8>);
 typedef _TianheBoolPathDart = bool Function(Pointer<Utf8>);
 
-/// Rust 原生安全與高速引擎 (libtianhe_rust v3.4.0) 雙軌橋接器
+/// Rust 原生安全與高速引擎 (libtianhe_rust v3.5.0) 雙軌橋接器
 ///
 /// 特色：
 /// 1. 雙軌平滑保護：若原生動態庫存在則啟用 Rust 硬核加速；不存在則無痛降級回 Dart 邏輯。
@@ -213,17 +225,28 @@ class TianheRustBridge {
     }
   }
 
-  /// 3. [NetRacer + VaultCrypto] 全網多級 DoH + 阿里雲 OSS 並行競速取得遠端設定 JSON
-  Future<Map<String, dynamic>?> resolveRemoteConfig() async {
+  /// 3. [NetRacer + VaultCrypto] 全網多級純 IP DoH + 雲端配置並行競速取得已驗簽遠端設定 JSON
+  Future<Map<String, dynamic>?> resolveRemoteConfig({int minConfigRev = 0}) async {
     if (!init()) return null;
     final libPath = _resolvedLibPath!;
+    final floor = minConfigRev < 0 ? 0 : minConfigRev;
 
     try {
       final rawJson = await Isolate.run(() {
         final lib = DynamicLibrary.open(libPath);
-        final fn = lib.lookupFunction<_TianheNoArgToStrC, _TianheNoArgToStrDart>('tianhe_resolve_remote_config');
-        final resPtr = fn();
-        return _readAndFreeRustString(lib, resPtr);
+        try {
+          final fn = lib.lookupFunction<_TianheResolveWithFloorC, _TianheResolveWithFloorDart>(
+            'tianhe_resolve_remote_config_with_floor',
+          );
+          final resPtr = fn(floor);
+          return _readAndFreeRustString(lib, resPtr);
+        } catch (_) {
+          final fn = lib.lookupFunction<_TianheNoArgToStrC, _TianheNoArgToStrDart>(
+            'tianhe_resolve_remote_config',
+          );
+          final resPtr = fn();
+          return _readAndFreeRustString(lib, resPtr);
+        }
       });
 
       final decoded = json.decode(rawJson) as Map<String, dynamic>;
@@ -457,12 +480,52 @@ class TianheRustBridge {
     }
   }
 
-  /// 12. [SysGuardian] 將子進程 PID 綁定至 Windows Job Object (殺主殺子防殭屍)
+  /// 12. [SysGuardian] 將子進程 PID 綁定至系統進程守護群組
   bool assignJobPid(int pid) {
     if (!init()) return false;
     try {
       final fn = _mainLib!.lookupFunction<_TianheAssignPidC, _TianheAssignPidDart>('tianhe_assign_job_pid');
       return fn(pid);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 13. [SysGuardian] 清理孤兒引擎與被佔用端口
+  bool killOrphanEngine({List<int> ports = const [7890, 9090]}) {
+    if (!init()) return false;
+    try {
+      final fn = _mainLib!.lookupFunction<_TianheKillOrphanC, _TianheKillOrphanDart>('tianhe_kill_orphan_engine');
+      final p1 = ports.isNotEmpty ? ports[0] : 0;
+      final p2 = ports.length > 1 ? ports[1] : 0;
+      return fn(p1, p2);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 14. [SysGuardian] 檢查權限提升狀態
+  bool isElevated() {
+    if (!init()) return false;
+    try {
+      final fn = _mainLib!.lookupFunction<_TianheIsElevatedC, _TianheIsElevatedDart>('tianhe_is_elevated');
+      return fn();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 15. [SysGuardian] 設定開機自啟
+  bool setAutoStart(bool enable, {String? exePath}) {
+    if (!init()) return false;
+    try {
+      final fn = _mainLib!.lookupFunction<_TianheSetAutoStartC, _TianheSetAutoStartDart>('tianhe_set_autostart');
+      final ptr = (exePath ?? Platform.resolvedExecutable).toNativeUtf8();
+      try {
+        return fn(enable, ptr);
+      } finally {
+        calloc.free(ptr);
+      }
     } catch (_) {
       return false;
     }

@@ -4,7 +4,7 @@
 class AppConstants {
   AppConstants._();
 
-  // --- 絕招二：XOR 字串隱形術 (防止逆向工程 strings app.so / App 檢索明文網域、DoH、OSS 與密鑰) ---
+  // --- 絕招二：XOR 字串隱形術 (防止逆向工程 strings libapp.so 檢索明文網域、DoH、OSS 與密鑰) ---
   static const int _xorMask = 0x5A;
   static String _deobfuscate(List<int> bytes) =>
       String.fromCharCodes(bytes.map((b) => b ^ _xorMask));
@@ -40,11 +40,35 @@ class AppConstants {
   ];
   static String get aliyunIpDohEndpoint => _deobfuscate(_encAliyunIpDoh);
 
+  static const List<int> _encAliyunIpBackupDoh = [
+    50, 46, 46, 42, 41, 96, 117, 117, 104, 104, 105, 116, 108, 116, 108, 116,
+    108, 117, 62, 52, 41, 119, 43, 47, 63, 40, 35
+  ];
+  static String get aliyunIpBackupDohEndpoint => _deobfuscate(_encAliyunIpBackupDoh);
+
   static const List<int> _encTencentIpDoh = [
     50, 46, 46, 42, 41, 96, 117, 117, 107, 116, 107, 104, 116, 107, 104, 116,
     107, 104, 117, 62, 52, 41, 119, 43, 47, 63, 40, 35
   ];
   static String get tencentIpDohEndpoint => _deobfuscate(_encTencentIpDoh);
+
+  static const List<int> _encTencentIpBackupDoh = [
+    50, 46, 46, 42, 41, 96, 117, 117, 107, 104, 106, 116, 111, 105, 116, 111,
+    105, 116, 111, 105, 117, 62, 52, 41, 119, 43, 47, 63, 40, 35
+  ];
+  static String get tencentIpBackupDohEndpoint => _deobfuscate(_encTencentIpBackupDoh);
+
+  static const List<int> _encCloudflareIpDoh = [
+    50, 46, 46, 42, 41, 96, 117, 117, 107, 116, 107, 116, 107, 116, 107, 117,
+    62, 52, 41, 119, 43, 47, 63, 40, 35
+  ];
+  static String get cloudflareIpDohEndpoint => _deobfuscate(_encCloudflareIpDoh);
+
+  static const List<int> _encGoogleIpDoh = [
+    50, 46, 46, 42, 41, 96, 117, 117, 98, 116, 98, 116, 98, 116, 98, 117,
+    62, 52, 41, 119, 43, 47, 63, 40, 35
+  ];
+  static String get googleIpDohEndpoint => _deobfuscate(_encGoogleIpDoh);
 
   // --- 常見 DoH 回退節點與 Crisp Base (XOR 混淆存儲) ---
   static const List<int> _encCrispEmbedBaseUrl = [
@@ -86,7 +110,7 @@ class AppConstants {
   ];
   static String get cloudflareDnsHost => _deobfuscate(_encCloudflareDnsHost);
 
-  // --- 阿里雲 OSS 動態加密配置來源 (天河網絡專屬端點，XOR 混淆存儲) ---
+  // --- 阿里雲 OSS 與 R2 靜態/配置來源 (全 XOR 混淆存儲) ---
   static const List<int> _encOssUrl = [
     50, 46, 46, 42, 41, 96, 117, 117, 46, 50, 48, 41, 43, 99, 99, 99, 116, 53,
     41, 41, 119, 59, 42, 119, 41, 53, 47, 46, 50, 63, 59, 41, 46, 119, 107, 116,
@@ -95,7 +119,6 @@ class AppConstants {
   ];
   static String get aliyunOssConfigUrl => _deobfuscate(_encOssUrl);
 
-  /// 官方專案即時更新清單 URL (XOR 混淆存儲)
   static const List<int> _encOssUpdateUrl = [
     50, 46, 46, 42, 41, 96, 117, 117, 52, 53, 44, 59, 57, 54, 59, 41, 50, 116,
     53, 41, 41, 119, 59, 42, 119, 52, 53, 40, 46, 50, 63, 59, 41, 46, 119, 107,
@@ -103,6 +126,18 @@ class AppConstants {
     46, 63, 116, 48, 41, 53, 52
   ];
   static String get ossUpdateJsonUrl => _deobfuscate(_encOssUpdateUrl);
+
+  static const List<int> _encR2PackageBaseUrl = [
+    50, 46, 46, 42, 41, 96, 117, 117, 42, 49, 61, 116, 59, 57, 57, 107, 108, 98,
+    98, 116, 57, 53, 55
+  ];
+  static String get r2PackageBaseUrl => _deobfuscate(_encR2PackageBaseUrl);
+
+  static const List<int> _encR2ManifestUrl = [
+    50, 46, 46, 42, 41, 96, 117, 117, 42, 49, 61, 116, 59, 57, 57, 107, 108, 98,
+    98, 116, 57, 53, 55, 117, 55, 59, 52, 51, 60, 63, 41, 46, 116, 48, 41, 53, 52
+  ];
+  static String get r2ManifestUrl => _deobfuscate(_encR2ManifestUrl);
 
   // --- 官方品牌素材 (XOR 混淆存儲) ---
   static const List<int> _encLogoUrl = [
@@ -114,26 +149,56 @@ class AppConstants {
   static String get logoUrl => _deobfuscate(_encLogoUrl);
   static const String logoAssetPath = 'assets/images/logo.png';
 
-  // --- 查詢網域配置 (XOR 混淆存儲) ---
+  // --- 查詢網域配置 (L4 主域 + L5 異構暗黑生命線 + 相容備援，XOR 混淆存儲) ---
   static const List<int> _encPrimaryDomain = [
     46, 50, 48, 41, 43, 59, 63, 41, 105, 104, 116, 41, 42, 41, 40, 98, 108, 116, 57, 44
   ];
   static String get primaryConfigDomain => _deobfuscate(_encPrimaryDomain);
 
   static const List<int> _encSecondaryDomain = [
-    52, 53, 44, 59, 57, 54, 59, 41, 50, 116, 41, 42, 41, 40, 98, 108, 116, 57, 44
+    57, 60, 61, 116, 106, 52, 104, 107, 116, 57, 53, 55
   ];
   static String get secondaryConfigDomain => _deobfuscate(_encSecondaryDomain);
 
-  // --- 多節點 API 兜底網域與直接 IP 陣列 (XOR 混淆存儲) ---
+  static const List<int> _encTertiaryDomain = [
+    52, 53, 44, 59, 57, 54, 59, 41, 50, 116, 41, 42, 41, 40, 98, 108, 116, 57, 44
+  ];
+  static String get tertiaryConfigDomain => _deobfuscate(_encTertiaryDomain);
+
+  static List<String> get configDomains => [
+        primaryConfigDomain,
+        secondaryConfigDomain,
+        tertiaryConfigDomain,
+      ];
+
+  // --- 多節點 API 兜底網域與直接 IP 陣列 (L3 域名優先 + 裸 IP 備援，XOR 混淆存儲) ---
   static const List<List<int>> _encFallbackDomains = [
+    [50, 46, 46, 42, 41, 96, 117, 117, 55, 51, 52, 52, 41, 53, 60, 46, 116, 57, 53, 55],
+    [50, 46, 46, 42, 41, 96, 117, 117, 55, 35, 116, 59, 57, 57, 107, 108, 98, 98, 116, 57, 53, 55],
     [50, 46, 46, 42, 41, 96, 117, 117, 98, 116, 104, 107, 98, 116, 107, 109, 108, 116, 104, 105, 98, 96, 105, 105, 98, 99],
     [50, 46, 46, 42, 41, 96, 117, 117, 98, 116, 104, 107, 98, 116, 107, 109, 108, 116, 104, 105, 98, 96, 98, 110, 110, 105],
     [50, 46, 46, 42, 41, 96, 117, 117, 98, 116, 104, 107, 99, 116, 107, 99, 108, 116, 104, 107, 108, 96, 105, 105, 98, 99],
-    [50, 46, 46, 42, 41, 96, 117, 117, 106, 52, 104, 107, 116, 57, 53, 55],
+    [50, 46, 46, 42, 41, 96, 117, 117, 98, 116, 104, 107, 99, 116, 107, 99, 108, 116, 104, 107, 108, 96, 98, 110, 110, 105],
   ];
   static List<String> get fallbackApiDomains =>
       _encFallbackDomains.map((b) => _deobfuscate(b)).toList();
+
+  // --- Ed25519 配置驗簽公鑰 k1 / k2 (Base64 + XOR 0x5A 混淆存儲，零明文暴露) ---
+  static const List<int> _encEd25519PublicKeyK1 = [
+    18, 19, 104, 3, 99, 34, 53, 13, 2, 44, 50, 14, 43, 113, 42, 9, 32, 20, 27,
+    113, 12, 113, 34, 59, 40, 105, 3, 3, 10, 108, 48, 48, 107, 53, 63, 34, 17,
+    61, 61, 16, 44, 59, 41, 103
+  ];
+  static String get ed25519PublicKeyK1 => _deobfuscate(_encEd25519PublicKeyK1);
+
+  static const List<int> _encEd25519PublicKeyK2 = [
+    21, 46, 16, 22, 25, 13, 106, 28, 54, 109, 49, 19, 51, 19, 117, 40, 31, 42,
+    32, 110, 63, 107, 109, 11, 34, 117, 62, 55, 34, 34, 15, 34, 44, 48, 62,
+    110, 53, 28, 52, 23, 14, 45, 110, 103
+  ];
+  static String get ed25519PublicKeyK2 => _deobfuscate(_encEd25519PublicKeyK2);
+
+  static const int minConfigRev = 1;
 
   // --- 官方網站/門戶前台 (XOR 混淆存儲) ---
   static const List<int> _encWebsiteUrl = [
@@ -183,7 +248,7 @@ class AppConstants {
   ];
   static String get defaultAesIv => _deobfuscate(_encIv);
 
-  // --- 本地安全儲存 Keys (XOR 混淆存儲，確保與舊版 100% 無縫相容且二進位零 v2board 字串殘留) ---
+  // --- 本地安全儲存 Keys (XOR 混淆存儲，確保與舊版 100% 無縫相容且二進位零敏感字串殘留) ---
   static const List<int> _encStorageJwtToken = [
     44, 104, 56, 53, 59, 40, 62, 5, 48, 45, 46, 5, 46, 53, 49, 63, 52
   ];
@@ -199,6 +264,13 @@ class AppConstants {
     46, 63, 5, 57, 53, 52, 60, 51, 61
   ];
   static String get storageCachedConfig => _deobfuscate(_encStorageCachedConfig);
+
+  static const List<int> _encStorageLastSeenConfigRev = [
+    44, 104, 56, 53, 59, 40, 62, 5, 54, 59, 41, 46, 5, 41, 63, 63, 52, 5, 57,
+    53, 52, 60, 51, 61, 5, 40, 63, 44
+  ];
+  static String get storageLastSeenConfigRev =>
+      _deobfuscate(_encStorageLastSeenConfigRev);
 
   static const List<int> _encStorageSelectedNodeId = [
     44, 104, 56, 53, 59, 40, 62, 5, 41, 63, 54, 63, 57, 46, 63, 62, 5, 52, 53,
@@ -255,9 +327,9 @@ class AppConstants {
   // --- 客戶端版本識別 (單一事實來源 Single Source of Truth，支援編譯期 --dart-define 注入) ---
   static const String appName = '天河網絡';
   static const String appVersion =
-      String.fromEnvironment('APP_VERSION', defaultValue: '3.4.0');
+      String.fromEnvironment('APP_VERSION', defaultValue: '3.5.0');
   static const int appBuildNumber =
-      int.fromEnvironment('APP_BUILD_NUMBER', defaultValue: 140);
+      int.fromEnvironment('APP_BUILD_NUMBER', defaultValue: 150);
   static const String fullVersionDisplay = 'v$appVersion (Build $appBuildNumber)';
   static const String versionTag = 'v$appVersion';
 

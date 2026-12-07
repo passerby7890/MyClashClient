@@ -129,7 +129,9 @@ mod tests {
     use tokio::net::TcpListener;
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn test_ping_engine_reads_vault_only() {
+        let _vault_guard = crate::TEST_VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // 啟動一個本機臨時 TCP 監聽端口來測試真實毫秒測速
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();

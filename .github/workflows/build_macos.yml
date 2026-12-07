@@ -47,9 +47,9 @@ jobs:
         run: |
           python3 ./scripts/macos_cloud_acceptance.py
 
-      - name: "5.3 🛡️ Step A.3: 執行 v3.4.0 Rust C-ABI FFI、純指標秒切與隱密性全自動化驗收"
+      - name: "5.3 🛡️ Step A.3: 執行 v3.5.0 Rust C-ABI FFI、純指標秒切與隱密性全自動化驗收"
         run: |
-          flutter test test/rust_bridge_ffi_test.dart test/pointer_hot_switch_and_gomem_test.dart test/v310_stealth_and_hotswitch_test.dart test/single_source_version_test.dart test/customer_service_modal_test.dart test/subscription_test.dart
+          flutter test test/rust_bridge_ffi_test.dart test/pointer_hot_switch_and_gomem_test.dart test/v310_stealth_and_hotswitch_test.dart test/single_source_version_test.dart test/customer_service_modal_test.dart test/subscription_test.dart test/v350_control_plane_security_test.dart
           python3 -c '
           from pathlib import Path
           targets = [
@@ -59,7 +59,8 @@ jobs:
           terms_ci = [
               "5xfWh" + "68", "s303K" + "hc0", "thjsq" + "999", "thjsq" + "aes32",
               "nova" + "clash", "cloudflare" + "-dns", "8." + "218", "8." + "219",
-              "0n" + "21", "tianhe" + "_sec"
+              "0n" + "21", "minn" + "soft", "acc" + "1688", "spsr" + "86",
+              "tianhe" + "_sec", "tianhe-config" + "-v1"
           ]
           terms_cs = ["Clash" + "Meta", "fl" + "clash"]
           leaks = 0
@@ -94,7 +95,6 @@ jobs:
           mkdir -p audit_screenshots
           mkdir -p ~/Library/Logs/TianheNetwork
           chmod +x dist_mac/Tianhe.app/Contents/MacOS/tianhe_engine || true
-          chmod +x dist_mac/Tianhe.app/Contents/Resources/tools/mihomo/mihomo || true
 
           export TIANHE_AUTO_EMAIL="test17318@outlook.com"
           export TIANHE_AUTO_PASSWORD="a12345678"
@@ -191,7 +191,7 @@ jobs:
       - name: "9. 💿 上傳 macOS DMG 建構產物"
         uses: actions/upload-artifact@v4
         with:
-          name: TianheNetwork_v3.4.0_macOS
+          name: TianheNetwork_v3.5.0_macOS
           path: dist_mac/*.dmg
           if-no-files-found: error
 

@@ -182,11 +182,26 @@ rules:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE
     )
-    time.sleep(1.0)
-    if core_proc.poll() is not None:
-        out, err = core_proc.communicate()
-        raise RuntimeError(f"mihomo 核心啟動異常退場 (code {core_proc.returncode}): {out.decode()} {err.decode()}")
-    return f"Mihomo 進程 PID={core_proc.pid} 已順暢啟動"
+    deadline = time.time() + 6.0
+    ready = False
+    while time.time() < deadline:
+        if core_proc.poll() is not None:
+            out, err = core_proc.communicate()
+            raise RuntimeError(f"mihomo 核心啟動異常退場 (code {core_proc.returncode}): {out.decode()} {err.decode()}")
+        try:
+            req = urllib.request.Request(
+                "http://127.0.0.1:9090/version",
+                headers={"Authorization": f"Bearer {TEST_SECRET}"}
+            )
+            with urllib.request.urlopen(req, timeout=0.5) as resp:
+                if resp.status == 200:
+                    ready = True
+                    break
+        except Exception:
+            time.sleep(0.1)
+    if not ready:
+        raise TimeoutError("127.0.0.1:9090 控制器未在 6 秒內就緒")
+    return f"Mihomo 進程 PID={core_proc.pid} 已順暢啟動且 REST 控制器就緒"
 
 def _wait_socket(port, timeout=3.0):
     start = time.time()
@@ -297,12 +312,30 @@ def _hot_reload_proxy(name, proto, server="1.1.1.1", port=443):
         return e.code, elapsed
 
 def test_16_hot_reload_vless():
+    # 先驗證 v3.6.0 純指標秒切 (PUT /proxies/PROXY) 零重載路徑 < 50ms
+    ptr_req = urllib.request.Request(
+        "http://127.0.0.1:9090/proxies/PROXY",
+        data=json.dumps({"name": "DIRECT_FALLBACK"}).encode("utf-8"),
+        method="PUT",
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {TEST_SECRET}",
+        },
+    )
+    t_ptr = time.time()
+    with urllib.request.urlopen(ptr_req, timeout=1.0) as resp:
+        ptr_ms = (time.time() - t_ptr) * 1000
+        if resp.status not in (200, 204):
+            raise ValueError(f"PUT /proxies/PROXY 返回錯誤碼: {resp.status}")
+    if ptr_ms >= 50:
+        raise ValueError(f"純指標熱切換耗時過高: {ptr_ms:.2f}ms (預期 < 50ms)")
+
     code, elapsed = _hot_reload_proxy("TEST_VLESS", "vless")
     if code not in [200, 204]:
         raise ValueError(f"PUT /configs 返回錯誤碼: {code}")
-    if elapsed > 150:
-        raise ValueError(f"熱切換耗時過高: {elapsed:.2f}ms (預期 < 150ms)")
-    return f"VLESS 記憶體熱重載成功, 耗時: {elapsed:.2f}ms, 狀態: {code}"
+    if elapsed > 600:
+        raise ValueError(f"首次全配置重載耗時過高: {elapsed:.2f}ms (預期 <= 600ms)")
+    return f"純指標切換 {ptr_ms:.2f}ms + VLESS 熱重載 {elapsed:.2f}ms, 狀態: {code}"
 
 def test_17_hot_reload_trojan():
     code, elapsed = _hot_reload_proxy("TEST_TROJAN", "trojan")

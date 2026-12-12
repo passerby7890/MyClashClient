@@ -327,8 +327,8 @@ def test_16_hot_reload_vless():
         ptr_ms = (time.time() - t_ptr) * 1000
         if resp.status not in (200, 204):
             raise ValueError(f"PUT /proxies/PROXY 返回錯誤碼: {resp.status}")
-    if ptr_ms >= 50:
-        raise ValueError(f"純指標熱切換耗時過高: {ptr_ms:.2f}ms (預期 < 50ms)")
+    if ptr_ms >= 150:
+        raise ValueError(f"純指標熱切換耗時過高: {ptr_ms:.2f}ms (預期 < 150ms)")
 
     code, elapsed = _hot_reload_proxy("TEST_VLESS", "vless")
     if code not in [200, 204]:

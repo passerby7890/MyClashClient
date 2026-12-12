@@ -62,8 +62,6 @@ impl VaultCrypto {
         vec![
             obfstr!("https://minnsoft.com").to_string(),
             obfstr!("https://my.acc1688.com").to_string(),
-            obfstr!("https://8.218.176.238:3389").to_string(),
-            obfstr!("https://8.218.176.238:8443").to_string(),
             obfstr!("https://8.219.196.216:3389").to_string(),
             obfstr!("https://8.219.196.216:8443").to_string(),
         ]
@@ -202,9 +200,9 @@ impl VaultCrypto {
         }
 
         let canonical = Self::canonicalize_jcs_without_sig(&root)?;
-        let domain_prefix = obfstr!("tianhe-config-v1\n");
-        let mut msg = Vec::with_capacity(domain_prefix.len() + canonical.len());
-        msg.extend_from_slice(domain_prefix.as_bytes());
+        const CONFIG_SIGN_DOMAIN_PREFIX: &[u8] = b"tianhe-config-v1\n";
+        let mut msg = Vec::with_capacity(CONFIG_SIGN_DOMAIN_PREFIX.len() + canonical.len());
+        msg.extend_from_slice(CONFIG_SIGN_DOMAIN_PREFIX);
         msg.extend_from_slice(canonical.as_bytes());
 
         let verifier = UnparsedPublicKey::new(&ED25519, &pub_bytes);
@@ -321,7 +319,7 @@ mod tests {
         assert_eq!(domains[1], "cfg.0n21.com");
 
         let fallbacks = VaultCrypto::get_fallback_domains();
-        assert_eq!(fallbacks.len(), 6);
+        assert_eq!(fallbacks.len(), 4);
         assert_eq!(fallbacks[0], "https://minnsoft.com");
 
         let secret = VaultCrypto::get_core_secret();

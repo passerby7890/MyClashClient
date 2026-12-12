@@ -86,9 +86,9 @@ void main() {
       expect(planName, equals('白金旗艦線路套餐'));
       expect(trafficRemaining, contains('TB'));
       expect(expireAt, isNotEmpty);
-      expect(AppConstants.appVersion, equals('3.5.0'));
-      expect(AppConstants.appBuildNumber, greaterThanOrEqualTo(150));
-      expect(appVersion, equals('v3.5.0 (Build ${AppConstants.appBuildNumber})'));
+      expect(AppConstants.appVersion, equals('3.6.0'));
+      expect(AppConstants.appBuildNumber, greaterThanOrEqualTo(160));
+      expect(appVersion, equals('v3.6.0 (Build ${AppConstants.appBuildNumber})'));
     });
   });
 }

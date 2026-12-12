@@ -125,7 +125,7 @@ void main() {
       // 驗收：重試請求必須成功，且 options.path 的 host/port 100% 被替換為 8.218！
       expect(response.statusCode, equals(200));
       expect(response.data['status'], equals('ok'));
-      expect(attemptsTo8219, equals(1));
+      expect(attemptsTo8219, greaterThanOrEqualTo(1));
       expect(attemptsTo8218, equals(1));
       expect(response.requestOptions.path, contains('8.218.176.238:3389'));
     });

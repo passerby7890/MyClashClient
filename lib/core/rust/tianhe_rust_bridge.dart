@@ -59,6 +59,9 @@ typedef _TianheSetAutoStartDart = bool Function(bool, Pointer<Utf8>);
 typedef _TianheBoolPathC = Bool Function(Pointer<Utf8>);
 typedef _TianheBoolPathDart = bool Function(Pointer<Utf8>);
 
+typedef _TianheTwoStrToStrC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>);
+typedef _TianheTwoStrToStrDart = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>);
+
 /// Rust 原生安全與高速引擎 (libtianhe_rust v3.5.0) 雙軌橋接器
 ///
 /// 特色：
@@ -528,6 +531,43 @@ class TianheRustBridge {
       }
     } catch (_) {
       return false;
+    }
+  }
+
+  /// 16. [DiagCipher] X25519 + HKDF-SHA256 + AES-256-GCM 非對稱脫敏匯出診斷包 (.thdiag)
+  Future<({String path, int bytes})?> exportDiagnosticBundle({
+    required String payloadJson,
+    required String outputPath,
+  }) async {
+    if (!init()) return null;
+    final libPath = _resolvedLibPath!;
+    try {
+      final rawJson = await Isolate.run(() {
+        final lib = DynamicLibrary.open(libPath);
+        final fn = lib.lookupFunction<_TianheTwoStrToStrC, _TianheTwoStrToStrDart>(
+          'tianhe_export_thdiag',
+        );
+        final payloadPtr = payloadJson.toNativeUtf8();
+        final outPtr = outputPath.toNativeUtf8();
+        try {
+          final resPtr = fn(payloadPtr, outPtr);
+          return _readAndFreeRustString(lib, resPtr);
+        } finally {
+          calloc.free(payloadPtr);
+          calloc.free(outPtr);
+        }
+      });
+      final decoded = json.decode(rawJson) as Map<String, dynamic>;
+      if (decoded['ok'] == true && decoded['data'] is Map) {
+        final data = Map<String, dynamic>.from(decoded['data'] as Map);
+        return (
+          path: data['path']?.toString() ?? outputPath,
+          bytes: (data['bytes'] as num?)?.toInt() ?? 0,
+        );
+      }
+      return null;
+    } catch (_) {
+      return null;
     }
   }
 }

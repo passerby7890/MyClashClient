@@ -1,6 +1,6 @@
 [package]
 name = "tianhe_core_rs"
-version = "3.5.0"
+version = "3.6.0"
 edition = "2021"
 authors = ["Tianhe Network Dev Team"]
 description = "High-performance security and networking native engine for Tianhe Network client"

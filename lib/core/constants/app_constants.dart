@@ -175,8 +175,6 @@ class AppConstants {
   static const List<List<int>> _encFallbackDomains = [
     [50, 46, 46, 42, 41, 96, 117, 117, 55, 51, 52, 52, 41, 53, 60, 46, 116, 57, 53, 55],
     [50, 46, 46, 42, 41, 96, 117, 117, 55, 35, 116, 59, 57, 57, 107, 108, 98, 98, 116, 57, 53, 55],
-    [50, 46, 46, 42, 41, 96, 117, 117, 98, 116, 104, 107, 98, 116, 107, 109, 108, 116, 104, 105, 98, 96, 105, 105, 98, 99],
-    [50, 46, 46, 42, 41, 96, 117, 117, 98, 116, 104, 107, 98, 116, 107, 109, 108, 116, 104, 105, 98, 96, 98, 110, 110, 105],
     [50, 46, 46, 42, 41, 96, 117, 117, 98, 116, 104, 107, 99, 116, 107, 99, 108, 116, 104, 107, 108, 96, 105, 105, 98, 99],
     [50, 46, 46, 42, 41, 96, 117, 117, 98, 116, 104, 107, 99, 116, 107, 99, 108, 116, 104, 107, 108, 96, 98, 110, 110, 105],
   ];
@@ -327,9 +325,9 @@ class AppConstants {
   // --- 客戶端版本識別 (單一事實來源 Single Source of Truth，支援編譯期 --dart-define 注入) ---
   static const String appName = '天河網絡';
   static const String appVersion =
-      String.fromEnvironment('APP_VERSION', defaultValue: '3.5.0');
+      String.fromEnvironment('APP_VERSION', defaultValue: '3.6.0');
   static const int appBuildNumber =
-      int.fromEnvironment('APP_BUILD_NUMBER', defaultValue: 150);
+      int.fromEnvironment('APP_BUILD_NUMBER', defaultValue: 160);
   static const String fullVersionDisplay = 'v$appVersion (Build $appBuildNumber)';
   static const String versionTag = 'v$appVersion';
 

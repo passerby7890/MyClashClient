@@ -2,9 +2,50 @@
 
 import 'package:dio/dio.dart';
 import '../../core/network/dio_client.dart';
+import '../../core/utils/error_sanitizer.dart';
 import 'order_model.dart';
 import 'payment_method_model.dart';
 import 'plan_model.dart';
+
+/// V2Board 優惠券核驗結果模型
+class CouponInfo {
+  final String code;
+  final int type;
+  final int value;
+  final String? name;
+
+  const CouponInfo({
+    required this.code,
+    required this.type,
+    required this.value,
+    this.name,
+  });
+
+  factory CouponInfo.fromJson(String code, Map<String, dynamic> json) {
+    return CouponInfo(
+      code: code,
+      type: (json['type'] as num?)?.toInt() ?? 1,
+      value: (json['value'] as num?)?.toInt() ?? 0,
+      name: json['name']?.toString(),
+    );
+  }
+
+  int computeFinalPriceCent(int basePriceCent) {
+    if (basePriceCent <= 0 || value <= 0) return basePriceCent;
+    if (type == 2) {
+      final discounted = (basePriceCent * (100 - value)) ~/ 100;
+      return discounted < 0 ? 0 : discounted;
+    }
+    final discounted = basePriceCent - value;
+    return discounted < 0 ? 0 : discounted;
+  }
+
+  String formatDiscountSummary(int basePriceCent) {
+    final finalCent = computeFinalPriceCent(basePriceCent);
+    final savedCent = basePriceCent - finalCent;
+    return '¥${(finalCent / 100.0).toStringAsFixed(2)} (-¥${(savedCent / 100.0).toStringAsFixed(2)})';
+  }
+}
 
 /// 商店與訂單管理器 (ShopManager)
 /// 負責套餐列表拉取、訂單建立、支付方式讀取與收銀台結帳發起
@@ -186,6 +227,38 @@ class ShopManager {
     } catch (e) {
       rethrow;
     }
+  }
+
+  /// 9. 核驗 V2Board 優惠代碼 (`/api/v1/user/coupon/check`)
+  Future<CouponInfo> checkCoupon({
+    required String code,
+    required int planId,
+  }) async {
+    final cleanCode = code.trim();
+    if (cleanCode.isEmpty) {
+      throw Exception('請輸入優惠代碼');
+    }
+    try {
+      final response = await dioClient.dio.post(
+        '/api/v1/user/coupon/check',
+        data: {
+          'code': cleanCode,
+          'plan_id': planId,
+        },
+      );
+      final data = response.data['data'];
+      if (data is Map) {
+        return CouponInfo.fromJson(cleanCode, Map<String, dynamic>.from(data));
+      }
+      throw Exception('優惠代碼無效');
+    } on DioException catch (e) {
+      throw Exception(ErrorSanitizer.sanitize(e));
+    }
+  }
+
+  /// 10. 一鍵建立當月重置流量包訂單 (`period = 'reset_price'`)
+  Future<String> createResetTrafficOrder({required int planId}) async {
+    return createOrder(planId: planId, period: 'reset_price');
   }
 
   /// 測試用：注入套餐列表

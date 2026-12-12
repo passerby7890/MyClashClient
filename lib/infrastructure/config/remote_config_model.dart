@@ -3,6 +3,50 @@
 import 'dart:convert';
 import '../../core/constants/app_constants.dart';
 
+/// 遠端面板能力切換矩陣 (v3.6.0)：防止客戶端向未支援後端端點盲目探測請求
+class RemoteCapabilities {
+  final bool resetTraffic;
+  final bool couponCheck;
+  final bool ticketReply;
+  final bool exitIpProbe;
+  final bool diagnosticExport;
+
+  const RemoteCapabilities({
+    this.resetTraffic = true,
+    this.couponCheck = true,
+    this.ticketReply = true,
+    this.exitIpProbe = true,
+    this.diagnosticExport = true,
+  });
+
+  factory RemoteCapabilities.fromJson(dynamic raw) {
+    if (raw is! Map) return const RemoteCapabilities();
+    bool p(String k, bool d) {
+      final v = raw[k];
+      if (v == null) return d;
+      if (v is bool) return v;
+      if (v is num) return v != 0;
+      return v.toString() == '1' || v.toString().toLowerCase() == 'true';
+    }
+
+    return RemoteCapabilities(
+      resetTraffic: p('reset_traffic', true),
+      couponCheck: p('coupon_check', true),
+      ticketReply: p('ticket_reply', true),
+      exitIpProbe: p('exit_ip_probe', true),
+      diagnosticExport: p('diagnostic_export', true),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'reset_traffic': resetTraffic,
+        'coupon_check': couponCheck,
+        'ticket_reply': ticketReply,
+        'exit_ip_probe': exitIpProbe,
+        'diagnostic_export': diagnosticExport,
+      };
+}
+
 /// 遠端動態配置資料模型
 /// 由 AES-256-CBC 解密與 Ed25519 驗簽後還原產生
 class RemoteConfigModel {
@@ -39,6 +83,7 @@ class RemoteConfigModel {
   final List<dynamic> carouselItems;
   final List<dynamic> campusHosts;
   final dynamic bootstrapProxy;
+  final RemoteCapabilities capabilities;
 
   const RemoteConfigModel({
     this.configRev = 0,
@@ -74,6 +119,7 @@ class RemoteConfigModel {
     this.carouselItems = const [],
     this.campusHosts = const [],
     this.bootstrapProxy,
+    this.capabilities = const RemoteCapabilities(),
   });
 
   /// 取得所有可用 API 網域陣列 (主要網域在前，備用網域在後，自動排除靜態門戶網域)
@@ -242,6 +288,7 @@ class RemoteConfigModel {
       carouselItems: (json['Carousel'] as List?) ?? const [],
       campusHosts: (json['campusHosts'] as List?) ?? const [],
       bootstrapProxy: json['bootstrap_proxy'] ?? json['bootstrapProxy'],
+      capabilities: RemoteCapabilities.fromJson(json['capabilities']),
     );
   }
 
@@ -293,6 +340,7 @@ class RemoteConfigModel {
       carouselItems: carouselItems,
       campusHosts: campusHosts,
       bootstrapProxy: bootstrapProxy,
+      capabilities: capabilities,
     );
   }
 
@@ -336,6 +384,7 @@ class RemoteConfigModel {
         'OnlineTicket': enableOnlineTicket ? 1 : 0,
         'Carousel': carouselItems,
         'campusHosts': campusHosts,
+        'capabilities': capabilities.toJson(),
       };
 
   /// 序列化為 JSON 字串

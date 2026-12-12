@@ -83,6 +83,13 @@ class CoreDaemon extends ChangeNotifier {
 
   void _setState(CoreState newState) {
     _state = newState.copyWith(proxyMode: _proxyMode);
+    if (!kIsWeb && Platform.isMacOS) {
+      MacosNativeProxy.instance.updateTrayState(
+        connected: _state.isConnected,
+        nodeName: _state.activeNodeName ?? '',
+        mode: _proxyMode.name,
+      );
+    }
     notifyListeners();
   }
 
@@ -118,6 +125,8 @@ class CoreDaemon extends ChangeNotifier {
 
   bool _isTransitioning = false;
   bool get isTransitioning => _isTransitioning;
+  int _lifecycleOpSeq = 0;
+  bool _cancelRequestedDuringConnect = false;
 
   /// 啟動本地網路隧道核心
   Future<void> start({
@@ -126,6 +135,8 @@ class CoreDaemon extends ChangeNotifier {
   }) async {
     if (_isTransitioning || _state.isConnected || _state.isConnecting) return;
     _isTransitioning = true;
+    final opSeq = ++_lifecycleOpSeq;
+    _cancelRequestedDuringConnect = false;
 
     _setState(CoreState.connecting(nodeName: selectedNode));
 
@@ -143,21 +154,53 @@ class CoreDaemon extends ChangeNotifier {
           File(configPath).existsSync() &&
           !configPath.contains('mock')) {
         await MacosNativeProxy.instance.prepareCoreWorkingDir();
+        if (_cancelRequestedDuringConnect || opSeq != _lifecycleOpSeq) {
+          await MacosNativeProxy.instance.stopCore();
+          await SubscriptionEngine.shredResidualCoreConfigs();
+          _setState(CoreState.disconnected());
+          return;
+        }
         final success = await MacosNativeProxy.instance.startCore(
           configPath: configPath,
           selectedNode: selectedNode,
           secret: _controllerSecret,
+          useTunHelper: _proxyMode == ProxyMode.tun,
         );
+        if (_cancelRequestedDuringConnect || opSeq != _lifecycleOpSeq) {
+          await MacosNativeProxy.instance.stopCore();
+          await SubscriptionEngine.shredResidualCoreConfigs();
+          _setState(CoreState.disconnected());
+          return;
+        }
         if (!success) {
           throw Exception('本地網路隧道或系統代理啟動失敗');
         }
       } else {
         await Future.delayed(const Duration(milliseconds: 600));
+        if (_cancelRequestedDuringConnect || opSeq != _lifecycleOpSeq) {
+          await SubscriptionEngine.shredResidualCoreConfigs();
+          _setState(CoreState.disconnected());
+          return;
+        }
+      }
+
+      if (_cancelRequestedDuringConnect || opSeq != _lifecycleOpSeq) {
+        if (!kIsWeb && Platform.isMacOS) {
+          await MacosNativeProxy.instance.stopCore();
+        }
+        await SubscriptionEngine.shredResidualCoreConfigs();
+        _setState(CoreState.disconnected());
+        return;
       }
 
       _setState(CoreState.connected(nodeName: selectedNode));
       _startTrafficPolling();
     } catch (e) {
+      if (_cancelRequestedDuringConnect || opSeq != _lifecycleOpSeq) {
+        await SubscriptionEngine.shredResidualCoreConfigs();
+        _setState(CoreState.disconnected());
+        return;
+      }
       _setState(CoreState.error(ErrorSanitizer.sanitize(e)));
       rethrow;
     } finally {
@@ -167,6 +210,26 @@ class CoreDaemon extends ChangeNotifier {
 
   /// 停止核心連線
   Future<void> stop() async {
+    if (_state.isConnecting) {
+      _cancelRequestedDuringConnect = true;
+      _lifecycleOpSeq++;
+      _stopTrafficPolling();
+      _setState(CoreState.disconnecting());
+      try {
+        if (!kIsWeb && Platform.isAndroid) {
+          await _vpnChannel.invokeMethod('stopVpn');
+        } else if (!kIsWeb && Platform.isMacOS) {
+          await MacosNativeProxy.instance.stopCore();
+        }
+      } catch (_) {
+        SafeLog.d('[CoreDaemon] 取消連線途中停止核心異常');
+      } finally {
+        await SubscriptionEngine.shredResidualCoreConfigs();
+        _setState(CoreState.disconnected());
+      }
+      return;
+    }
+
     if (_isTransitioning || _state.isDisconnected || _state.isDisconnecting) return;
     _isTransitioning = true;
 
@@ -289,6 +352,7 @@ class CoreDaemon extends ChangeNotifier {
           configPath: configPath,
           selectedNode: selectedNode,
           secret: _controllerSecret,
+          useTunHelper: _proxyMode == ProxyMode.tun,
         );
         if (!success) {
           throw Exception('本地網路隧道核心重啟失敗');

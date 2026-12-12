@@ -85,16 +85,17 @@ void main() {
 
     // 捕獲並保存高解析度驗證截圖
     final boundary = key.currentContext!.findRenderObject() as RenderRepaintBoundary;
-    final image = await boundary.toImage(pixelRatio: 1.0);
-    final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
-    final pngBytes = byteData!.buffer.asUint8List();
+    await tester.runAsync(() async {
+      final image = await boundary.toImage(pixelRatio: 1.0);
+      final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+      final pngBytes = byteData!.buffer.asUint8List();
 
-    // 儲存至 Artifacts 目錄
-    final artifactPath = 'C:/Users/user/.gemini/antigravity-ide/brain/7d9b2ce1-12d0-46e8-aae6-ca0de47c67c5/06_traffic.png';
-    final file = File(artifactPath);
-    file.parent.createSync(recursive: true);
-    await file.writeAsBytes(pngBytes);
-    // ignore: avoid_print
-    print('  [SAVED TRAFFIC AUDIT SCREENSHOT] -> ${file.path} (${image.width}x${image.height})');
+      const artifactPath = 'docs/audit_macos/traffic/06_traffic.png';
+      final file = File(artifactPath);
+      file.parent.createSync(recursive: true);
+      await file.writeAsBytes(pngBytes);
+      // ignore: avoid_print
+      print('  [SAVED TRAFFIC AUDIT SCREENSHOT] -> ${file.path} (${image.width}x${image.height})');
+    });
   });
 }

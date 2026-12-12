@@ -11,6 +11,7 @@ import '../../infrastructure/core_daemon/core_daemon.dart';
 import '../../infrastructure/core_daemon/core_state.dart';
 import '../../infrastructure/core_daemon/traffic_stats.dart';
 import '../../infrastructure/core_daemon/macos_native_proxy.dart';
+import '../../infrastructure/network/exit_ip_probe_service.dart';
 import '../../core/i18n/i18n_service.dart';
 import '../dashboard/widgets/cyber_world_map.dart';
 import '../widgets/country_flag_badge.dart';
@@ -50,6 +51,7 @@ class _DesktopHomeViewState extends State<DesktopHomeView>
   late AnimationController _syncRotationController;
   bool _isManualSyncing = false;
   bool _lastConnected = false;
+  bool _revealExitIp = false;
 
   @override
   void initState() {
@@ -82,6 +84,8 @@ class _DesktopHomeViewState extends State<DesktopHomeView>
       if (selected != null) {
         widget.subscriptionEngine.pingNode(selected);
       }
+    } else if (!isConnected && _lastConnected) {
+      _revealExitIp = false;
     }
     _lastConnected = isConnected;
     if (mounted) setState(() {});
@@ -198,6 +202,37 @@ class _DesktopHomeViewState extends State<DesktopHomeView>
     );
   }
 
+  Widget _buildExitIpPill(ExitIpInfo exitIp, I18nService i18n) {
+    return GestureDetector(
+      onTap: () => setState(() => _revealExitIp = !_revealExitIp),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: DesktopThemeTokens.cardSurface.withOpacity(0.82),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: DesktopThemeTokens.neonCyan.withOpacity(0.35)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.public_rounded, color: DesktopThemeTokens.neonCyan, size: 14),
+            const SizedBox(width: 6),
+            Text(
+              '${i18n.t('exit_ip_label')}: ${exitIp.formatDisplay(reveal: _revealExitIp)}',
+              style: const TextStyle(color: Colors.white70, fontSize: 12),
+            ),
+            const SizedBox(width: 6),
+            Icon(
+              _revealExitIp ? Icons.visibility_off_rounded : Icons.visibility_rounded,
+              color: Colors.white54,
+              size: 14,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   // ══════════════════════════════════════════════
   // 上半部核心加速區 (全景世界地圖 + 垂直居中大圓球與三合一模式膠囊)
   // ══════════════════════════════════════════════
@@ -236,17 +271,27 @@ class _DesktopHomeViewState extends State<DesktopHomeView>
             padding: EdgeInsets.symmetric(horizontal: 20, vertical: isCompact ? 8 : 12),
             child: Column(
               children: [
-                // 頂部狀態欄：右側放大版選中節點膠囊
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    _SelectedNodePill(
-                      selectedNode: selectedNode,
-                      i18n: i18n,
-                      onTap: widget.onSelectNode,
-                      isSyncing: widget.isSyncing,
-                    ),
-                  ],
+                // 頂部狀態欄：左側出口 IP (僅已連線且探測成功時顯示) + 右側放大版選中節點膠囊
+                ListenableBuilder(
+                  listenable: ExitIpProbeService.instance,
+                  builder: (context, _) {
+                    final exitIp = ExitIpProbeService.instance.current;
+                    return Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        if (isConnected && exitIp != null) ...[
+                          _buildExitIpPill(exitIp, i18n),
+                          const Spacer(),
+                        ],
+                        _SelectedNodePill(
+                          selectedNode: selectedNode,
+                          i18n: i18n,
+                          onTap: widget.onSelectNode,
+                          isSyncing: widget.isSyncing,
+                        ),
+                      ],
+                    );
+                  },
                 ),
                 // 釋放空間垂直居中展示大圓球與模式膠囊
                 Expanded(

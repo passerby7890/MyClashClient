@@ -7,12 +7,12 @@ import 'package:flclash_v2board_client/core/crypto/aes_decryptor.dart';
 import 'package:flclash_v2board_client/core/rust/tianhe_rust_bridge.dart';
 
 void main() {
-  group('🦀 macOS Rust 原生引擎 (libtianhe_rust v3.5.0) C-ABI 與 5 大強制修正全鏈路測試', () {
-    test('1. 引擎載入初始化與版號驗證 (v3.5.0)', () {
+  group('🦀 macOS Rust 原生引擎 (libtianhe_rust v3.6.0) C-ABI 與 5 大強制修正全鏈路測試', () {
+    test('1. 引擎載入初始化與版號驗證 (v3.6.0)', () {
       final ok = TianheRustBridge.instance.init();
       expect(ok, isTrue, reason: '應能自動載入 rust_core/target/release/ 下的動態庫');
       expect(TianheRustBridge.instance.isAvailable, isTrue);
-      expect(TianheRustBridge.instance.getEngineVersion(), equals('3.5.0'));
+      expect(TianheRustBridge.instance.getEngineVersion(), equals('3.6.0'));
     });
 
     test('2. 【強制修正 1】Dart AesDecryptor 與 Rust VaultCrypto 位元組級加密互通驗證', () async {

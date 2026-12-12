@@ -9,6 +9,8 @@
 5. 驗證產物完整性
 """
 
+import argparse
+import hashlib
 import os
 import sys
 import time
@@ -81,11 +83,32 @@ def api_request(url, token, method="GET", data=None):
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
-        "User-Agent": "Tianhe-CI-Manager/3.5.0"
+        "User-Agent": "Tianhe-CI-Manager/3.6.0"
     }
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return resp.read(), resp.headers
+    last_err = None
+    for attempt in range(1, 4):
+        try:
+            req = urllib.request.Request(url, data=data, headers=headers, method=method)
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return resp.read(), resp.headers
+        except (urllib.error.URLError, TimeoutError) as e:
+            last_err = e
+            if attempt < 3:
+                wait_s = attempt * 3
+                print(f"  ⚠️ API 請求逾時/失敗 (第 {attempt}/3 次)，{wait_s}s 後重試: {e}")
+                time.sleep(wait_s)
+    raise last_err
+
+
+def compute_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest().upper()
 
 def get_latest_runs(token, limit=5):
     url = f"https://api.github.com/repos/passerby7890/MyClashClient/actions/runs?per_page={limit}"
@@ -107,7 +130,7 @@ def download_artifact_zip(artifact_id, dest_zip, token):
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
-        "User-Agent": "Tianhe-CI-Manager/3.5.0"
+        "User-Agent": "Tianhe-CI-Manager/3.6.0"
     }
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, hdrs, newurl):
@@ -117,7 +140,7 @@ def download_artifact_zip(artifact_id, dest_zip, token):
     req = urllib.request.Request(url, headers=headers)
     redirect_url = None
     try:
-        opener.open(req)
+        opener.open(req, timeout=30)
     except urllib.error.HTTPError as e:
         if e.code in (301, 302, 307, 308):
             redirect_url = e.headers.get("Location")
@@ -125,7 +148,7 @@ def download_artifact_zip(artifact_id, dest_zip, token):
             raise
 
     dl_url = redirect_url if redirect_url else url
-    dl_headers = {"User-Agent": "Tianhe-CI-Manager/3.5.0"}
+    dl_headers = {"User-Agent": "Tianhe-CI-Manager/3.6.0"}
     if not redirect_url:
         dl_headers["Authorization"] = f"Bearer {token}"
 
@@ -154,23 +177,26 @@ def run_git_push():
     print(f"  ✅ Git push 成功！\n{res.stdout.strip()}")
     return True
 
-def monitor_and_download(head_commit=None):
+def monitor_and_download(head_commit=None, sync_upload=True):
     token = get_github_token()
     print(">>> 查詢 GitHub Actions 流水線狀態...")
     target_run = None
-    for attempt in range(12):
-        runs = get_latest_runs(token, limit=5)
-        for r in runs:
-            r_commit = r.get("head_commit", {}).get("id", "")
-            if head_commit and r_commit.startswith(head_commit):
-                target_run = r
+    for attempt in range(24):
+        try:
+            runs = get_latest_runs(token, limit=10)
+            for r in runs:
+                r_commit = r.get("head_commit", {}).get("id", "") or r.get("head_sha", "")
+                if head_commit and r_commit.startswith(head_commit):
+                    target_run = r
+                    break
+                elif not head_commit:
+                    target_run = r
+                    break
+            if target_run:
                 break
-            elif not head_commit:
-                target_run = r
-                break
-        if target_run:
-            break
-        print(f"  等候流水線觸發 (重試 {attempt+1}/12)...")
+        except Exception as e:
+            print(f"  ⚠️ 查詢流水線警告: {e}")
+        print(f"  等候流水線觸發 (重試 {attempt+1}/24)...")
         time.sleep(5)
 
     if not target_run:
@@ -259,16 +285,44 @@ def monitor_and_download(head_commit=None):
         return False
 
     dmg_size = extracted_dmg.stat().st_size
+    dmg_sha256 = compute_sha256(extracted_dmg)
     print(f"\n  💿 成功取得最新 macOS DMG 鏡像: {extracted_dmg.name} ({dmg_size:,} bytes)")
+    print(f"  🔐 SHA-256: {dmg_sha256}")
 
-    # 同步複製到 打包上傳/ 目錄
-    target_dmg = UPLOAD_DIR / "mac.dmg"
-    target_zip = UPLOAD_DIR / "mac.zip"
-    shutil.copy2(extracted_dmg, target_dmg)
-    shutil.copy2(temp_zip, target_zip)
+    # 同步下載驗收證據產物 (mac-acceptance-evidence) 至 dist_mac/ci_evidence
+    evidence_artifact = next((a for a in artifacts if "evidence" in a["name"].lower()), None)
+    if evidence_artifact:
+        ev_zip = DIST_MAC / f"evidence_{evidence_artifact['id']}.zip"
+        ev_dir = DIST_MAC / "ci_evidence"
+        try:
+            download_artifact_zip(evidence_artifact["id"], ev_zip, token)
+            if ev_dir.exists():
+                shutil.rmtree(ev_dir, ignore_errors=True)
+            ev_dir.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(ev_zip, "r") as ezf:
+                ezf.extractall(ev_dir)
+            print(f"  📄 已保存雲端驗收報告至: {ev_dir}")
+        except Exception as e:
+            print(f"  ⚠️ 下載驗收證據失敗 (略過): {e}")
+        finally:
+            try:
+                ev_zip.unlink(missing_ok=True)
+            except Exception:
+                pass
 
-    print(f"  ✅ 已同步至發布目錄: {target_dmg} ({target_dmg.stat().st_size:,} bytes)")
-    print(f"  ✅ 已同步至發布目錄: {target_zip} ({target_zip.stat().st_size:,} bytes)")
+    if sync_upload:
+        # 同步複製到 打包上傳/ 目錄
+        target_dmg = UPLOAD_DIR / "mac.dmg"
+        target_zip = UPLOAD_DIR / "mac.zip"
+        shutil.copy2(extracted_dmg, target_dmg)
+        shutil.copy2(temp_zip, target_zip)
+
+        print(f"  ✅ 已同步至發布目錄: {target_dmg} ({target_dmg.stat().st_size:,} bytes)")
+        print(f"  ✅ 已同步至發布目錄: {target_zip} ({target_zip.stat().st_size:,} bytes)")
+        output_path = target_dmg
+    else:
+        print(f"  ⏭️ --no-upload-sync 已啟用，保留產物於: {extracted_dmg}（未同步至 打包上傳/）")
+        output_path = extracted_dmg
 
     # 乾淨清理暫存
     try:
@@ -277,22 +331,32 @@ def monitor_and_download(head_commit=None):
         pass
 
     print("\n" + "=" * 80)
-    print("🍎 macOS 雲端打包、自動驗收、下載與同步全流程圓滿成功！")
-    print(f"   產物路徑: {target_dmg}")
-    print(f"   產物大小: {round(dmg_size / 1024 / 1024, 2)} MB")
+    print("🍎 macOS 雲端打包、自動驗收與產物驗證全流程圓滿成功！")
+    print(f"   Run ID:   {run_id} ({run_url})")
+    print(f"   產物路徑: {output_path}")
+    print(f"   產物大小: {dmg_size:,} bytes ({round(dmg_size / 1024 / 1024, 2)} MB)")
+    print(f"   SHA-256:  {dmg_sha256}")
     print("=" * 80)
     return True
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1 and sys.argv[1] == "--download-only":
-        monitor_and_download()
+    parser = argparse.ArgumentParser(description="Tianhe macOS CI Manager")
+    parser.add_argument("--download-only", action="store_true", help="Do not git push; track/download existing run")
+    parser.add_argument("--no-upload-sync", action="store_true", help="Do not copy DMG/ZIP into 打包上傳/")
+    parser.add_argument("--commit", type=str, default=None, help="Match CI run for specific commit hash prefix")
+    args = parser.parse_args()
+
+    sync_upload = not args.no_upload_sync
+    ok = False
+    if args.download_only:
+        ok = monitor_and_download(head_commit=args.commit, sync_upload=sync_upload)
     else:
         if run_git_push():
-            # 取得當前 HEAD commit short hash
             import subprocess
-            head = subprocess.check_output(
+            head = args.commit or subprocess.check_output(
                 ["git", "-C", str(WORKSPACE_MAC), "rev-parse", "HEAD"],
                 text=True
             ).strip()[:7]
-            monitor_and_download(head)
+            ok = monitor_and_download(head_commit=head, sync_upload=sync_upload)
+    sys.exit(0 if ok else 1)
 

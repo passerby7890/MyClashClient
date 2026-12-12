@@ -1,11 +1,13 @@
 // lib/presentation/desktop/desktop_store_view.dart
 
 import 'package:flutter/material.dart';
+import '../../business/auth/auth_manager.dart';
 import '../../business/shop/order_model.dart';
 import '../../business/shop/plan_model.dart';
 import '../../business/shop/shop_manager.dart';
 import '../../core/i18n/i18n_service.dart';
 import '../../core/utils/error_sanitizer.dart';
+import '../../infrastructure/config/app_config_service.dart';
 import '../shop/order_history_screen.dart';
 import '../shop/order_payment_screen.dart';
 import 'desktop_theme_tokens.dart';
@@ -15,10 +17,14 @@ import 'desktop_theme_tokens.dart';
 /// 具備未付款訂單警示橫幅、未付款衝突智慧引導彈窗與一鍵取消舊單閉環
 class DesktopStoreView extends StatefulWidget {
   final ShopManager shopManager;
+  final AuthManager? authManager;
+  final AppConfigService? configService;
 
   const DesktopStoreView({
     super.key,
     required this.shopManager,
+    this.authManager,
+    this.configService,
   });
 
   @override
@@ -62,6 +68,9 @@ class _DesktopStoreViewState extends State<DesktopStoreView> {
     final periods = plan.availablePeriods;
     String selectedPeriodKey = periods.isNotEmpty ? periods.first.key : 'month_price';
     final couponController = TextEditingController();
+    CouponInfo? verifiedCoupon;
+    String? couponError;
+    bool isCheckingCoupon = false;
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -139,21 +148,89 @@ class _DesktopStoreViewState extends State<DesktopStoreView> {
 
                   Text(i18n.t('shop_coupon_title'), style: DesktopThemeTokens.labelStyle),
                   const SizedBox(height: 6),
-                  TextField(
-                    controller: couponController,
-                    style: const TextStyle(color: Colors.white, fontSize: 13),
-                    decoration: InputDecoration(
-                      hintText: i18n.t('shop_coupon_hint'),
-                      hintStyle: const TextStyle(color: DesktopThemeTokens.textMuted, fontSize: 12),
-                      filled: true,
-                      fillColor: DesktopThemeTokens.cardInnerBg,
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        borderSide: const BorderSide(color: DesktopThemeTokens.borderColor),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: couponController,
+                          style: const TextStyle(color: Colors.white, fontSize: 13),
+                          decoration: InputDecoration(
+                            hintText: i18n.t('shop_coupon_hint'),
+                            hintStyle: const TextStyle(color: DesktopThemeTokens.textMuted, fontSize: 12),
+                            filled: true,
+                            fillColor: DesktopThemeTokens.cardInnerBg,
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(10),
+                              borderSide: const BorderSide(color: DesktopThemeTokens.borderColor),
+                            ),
+                          ),
+                          onChanged: (_) {
+                            if (verifiedCoupon != null || couponError != null) {
+                              setDialogState(() {
+                                verifiedCoupon = null;
+                                couponError = null;
+                              });
+                            }
+                          },
+                        ),
                       ),
-                    ),
+                      const SizedBox(width: 8),
+                      OutlinedButton(
+                        onPressed: isCheckingCoupon
+                            ? null
+                            : () async {
+                                final code = couponController.text.trim();
+                                if (code.isEmpty) return;
+                                setDialogState(() {
+                                  isCheckingCoupon = true;
+                                  couponError = null;
+                                });
+                                try {
+                                  final info = await widget.shopManager.checkCoupon(
+                                    code: code,
+                                    planId: plan.id,
+                                  );
+                                  setDialogState(() {
+                                    verifiedCoupon = info;
+                                    isCheckingCoupon = false;
+                                  });
+                                } catch (e) {
+                                  setDialogState(() {
+                                    verifiedCoupon = null;
+                                    couponError = ErrorSanitizer.sanitize(e);
+                                    isCheckingCoupon = false;
+                                  });
+                                }
+                              },
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: DesktopThemeTokens.neonCyan,
+                          side: const BorderSide(color: DesktopThemeTokens.neonCyan),
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                        child: Text(
+                          isCheckingCoupon ? '...' : i18n.t('shop_verify_coupon'),
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ],
                   ),
+                  if (verifiedCoupon != null) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      i18n.t('shop_coupon_valid', {
+                        'price': verifiedCoupon!.formatDiscountSummary(currentPeriod.priceCent),
+                      }),
+                      style: const TextStyle(color: DesktopThemeTokens.accentSuccess, fontSize: 12),
+                    ),
+                  ] else if (couponError != null) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      couponError!,
+                      style: const TextStyle(color: Colors.redAccent, fontSize: 12),
+                    ),
+                  ],
                   const SizedBox(height: 24),
 
                   Row(
@@ -173,7 +250,7 @@ class _DesktopStoreViewState extends State<DesktopStoreView> {
                         ),
                         onPressed: () => Navigator.pop(ctx, true),
                         child: Text(
-                          '${i18n.t('shop_order_now')} (${currentPeriod.formattedPrice})',
+                          '${i18n.t('shop_order_now')} (${verifiedCoupon != null ? '¥${(verifiedCoupon!.computeFinalPriceCent(currentPeriod.priceCent) / 100.0).toStringAsFixed(2)}' : currentPeriod.formattedPrice})',
                           style: const TextStyle(fontWeight: FontWeight.bold),
                         ),
                       ),
@@ -223,6 +300,68 @@ class _DesktopStoreViewState extends State<DesktopStoreView> {
             );
           }
         }
+      }
+    }
+  }
+
+  PlanModel? _findResettablePlan(List<PlanModel> plans) {
+    final userPlanId = widget.authManager?.state.user?.planId;
+    if (userPlanId != null) {
+      for (final p in plans) {
+        if (p.id == userPlanId && p.resetPrice != null && p.resetPrice! > 0) {
+          return p;
+        }
+      }
+    }
+    for (final p in plans) {
+      if (p.resetPrice != null && p.resetPrice! > 0) {
+        return p;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _handleResetTraffic(PlanModel plan) async {
+    final i18n = I18nService.instance;
+    final priceStr = '¥${((plan.resetPrice ?? 0) / 100.0).toStringAsFixed(2)}';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: DesktopThemeTokens.cardBg,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        title: Text(i18n.t('shop_reset_traffic'), style: const TextStyle(color: Colors.white)),
+        content: Text(
+          '${i18n.t('shop_reset_traffic_confirm')} ($priceStr)',
+          style: TextStyle(color: Colors.white.withOpacity(0.75), fontSize: 13.5),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(i18n.t('cancel'), style: TextStyle(color: Colors.white.withOpacity(0.6))),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(backgroundColor: DesktopThemeTokens.neonCyan, foregroundColor: Colors.black),
+            child: Text(i18n.t('shop_order_now'), style: const TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      final tradeNo = await widget.shopManager.createResetTrafficOrder(planId: plan.id);
+      if (!mounted) return;
+      final res = await Navigator.of(context).push<bool>(
+        MaterialPageRoute(
+          builder: (_) => OrderPaymentScreen(tradeNo: tradeNo, shopManager: widget.shopManager),
+        ),
+      );
+      if (res == true && mounted) _loadPlans();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('${i18n.t('order_failed_prefix')}: ${ErrorSanitizer.sanitize(e)}')),
+        );
       }
     }
   }
@@ -598,6 +737,21 @@ class _DesktopStoreViewState extends State<DesktopStoreView> {
                   const SizedBox(width: 8),
                   _buildFilterChip(2, i18n.t('shop_tab_one_time')),
                   const Spacer(),
+                  if ((widget.configService?.activeConfig.capabilities.resetTraffic ?? true) &&
+                      _findResettablePlan(rawPlans) != null) ...[
+                    OutlinedButton.icon(
+                      onPressed: () => _handleResetTraffic(_findResettablePlan(rawPlans)!),
+                      icon: const Icon(Icons.restart_alt_rounded, size: 15),
+                      label: Text(i18n.t('shop_reset_traffic'), style: const TextStyle(fontSize: 12)),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: DesktopThemeTokens.neonCyan,
+                        side: BorderSide(color: DesktopThemeTokens.neonCyan.withOpacity(0.45)),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
                   IconButton(
                     icon: Stack(
                       clipBehavior: Clip.none,

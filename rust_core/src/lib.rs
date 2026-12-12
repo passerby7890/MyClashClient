@@ -1,4 +1,5 @@
 // rust_core/src/lib.rs
+pub mod diag_cipher;
 pub mod net_racer;
 pub mod ping_tokio;
 pub mod sys_guardian;
@@ -100,7 +101,7 @@ pub unsafe extern "C" fn tianhe_free_string(ptr: *mut c_char) {
 /// 3. 取得引擎版本識別字串 (需由 Dart 端呼叫 tianhe_free_string 釋放)
 #[no_mangle]
 pub extern "C" fn tianhe_engine_version() -> *mut c_char {
-    to_c_string("3.5.0".to_string())
+    to_c_string("3.6.0".to_string())
 }
 
 /// 4. [VaultCrypto] AES-256-CBC 解密 (金鑰全程封鎖在機器指令與清零記憶體中)
@@ -323,6 +324,26 @@ pub extern "C" fn tianhe_resolve_remote_config_with_floor(min_rev: u64) -> *mut 
     let res = rt.block_on(NetRacer::resolve_remote_config_parallel_with_floor(min_rev));
     match res {
         Ok(json_str) => json_ok(json_str),
+        Err(e) => json_err(e),
+    }
+}
+
+/// 18. [DiagCipher] X25519 + HKDF-SHA256 + AES-256-GCM 非對稱脫敏匯出診斷包 (.thdiag)
+#[no_mangle]
+pub unsafe extern "C" fn tianhe_export_thdiag(
+    payload_json_ptr: *const c_char,
+    output_path_ptr: *const c_char,
+) -> *mut c_char {
+    let payload_json = match from_c_str(payload_json_ptr) {
+        Some(s) => s,
+        None => return json_err("null payload_json pointer".to_string()),
+    };
+    let output_path = match from_c_str(output_path_ptr) {
+        Some(s) => s,
+        None => return json_err("null output_path pointer".to_string()),
+    };
+    match diag_cipher::export_thdiag_to_file(&payload_json, &output_path) {
+        Ok(res) => json_ok(res),
         Err(e) => json_err(e),
     }
 }

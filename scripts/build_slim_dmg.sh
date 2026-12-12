@@ -7,6 +7,13 @@
 
 set -e
 
+SPLIT_ARCH=0
+for arg in "$@"; do
+    if [ "$arg" = "--split-arch" ]; then
+        SPLIT_ARCH=1
+    fi
+done
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 DIST_DIR="$PROJECT_ROOT/dist_mac"
@@ -16,8 +23,8 @@ APP_BUNDLE="$BUILD_OUTPUT/$APP_NAME.app"
 
 APP_VER=$(grep 'version:' "$PROJECT_ROOT/pubspec.yaml" | head -n 1 | awk '{print $2}' | cut -d'+' -f1)
 APP_BUILD=$(grep 'version:' "$PROJECT_ROOT/pubspec.yaml" | head -n 1 | awk '{print $2}' | cut -d'+' -f2)
-if [ -z "$APP_VER" ]; then APP_VER="3.5.0"; fi
-if [ -z "$APP_BUILD" ]; then APP_BUILD="150"; fi
+if [ -z "$APP_VER" ]; then APP_VER="3.6.0"; fi
+if [ -z "$APP_BUILD" ]; then APP_BUILD="160"; fi
 
 DMG_NAME="TianheNetwork_v${APP_VER}_macOS.dmg"
 DMG_PATH="$DIST_DIR/$DMG_NAME"
@@ -156,34 +163,65 @@ if find "$APP_RES_DIR" -type l | grep -q .; then
     exit 1
 fi
 
-# 6. Strict Bottom-Up Ad-hoc 簽名 (從內向外逐層簽名並驗簽，符合 Apple TN2206)
-echo "🔏 正在執行由內而外 Bottom-Up 程式碼簽名..."
-if [ -f "$APP_BUNDLE/Contents/Frameworks/libtianhe_rust.dylib" ]; then
-    codesign --force --sign - "$APP_BUNDLE/Contents/Frameworks/libtianhe_rust.dylib"
+# 6. Strict Bottom-Up Signing (Supports optional Apple Developer ID + Notarization, fallback ad-hoc)
+SIGN_ID="${CODESIGN_IDENTITY:--}"
+SIGN_ARGS=(--force --sign "$SIGN_ID")
+if [ "$SIGN_ID" != "-" ]; then
+    SIGN_ARGS+=(--options runtime --timestamp)
 fi
-codesign --force --sign - "$APP_BUNDLE/Contents/MacOS/tianhe_engine"
-find "$APP_BUNDLE/Contents/Frameworks" -maxdepth 2 \( -name "*.dylib" -o -name "*.framework" \) -print0 | xargs -0 -I{} codesign --force --sign - "{}"
-codesign --force --sign - "$APP_BUNDLE"
+echo "🔏 正在執行由內而外 Bottom-Up 程式碼簽名 ($SIGN_ID)..."
+if [ -f "$APP_BUNDLE/Contents/Frameworks/libtianhe_rust.dylib" ]; then
+    codesign "${SIGN_ARGS[@]}" "$APP_BUNDLE/Contents/Frameworks/libtianhe_rust.dylib"
+fi
+codesign "${SIGN_ARGS[@]}" "$APP_BUNDLE/Contents/MacOS/tianhe_engine"
+find "$APP_BUNDLE/Contents/Frameworks" -maxdepth 2 \( -name "*.dylib" -o -name "*.framework" \) -print0 | xargs -0 -I{} codesign "${SIGN_ARGS[@]}" "{}"
+codesign "${SIGN_ARGS[@]}" "$APP_BUNDLE"
 codesign --verify --verbose=2 "$APP_BUNDLE"
 
 # 7. 打包封裝為標準拖拽式 DMG
+package_dmg() {
+    local src_app="$1"
+    local out_dmg="$2"
+    local tmp_dir="$PROJECT_ROOT/build/dmg_temp_$$"
+    rm -rf "$tmp_dir"
+    mkdir -p "$tmp_dir"
+    cp -R "$src_app" "$tmp_dir/$APP_NAME.app"
+    ln -s /Applications "$tmp_dir/Applications"
+    hdiutil create -volname "Tianhe Network" \
+        -srcfolder "$tmp_dir" \
+        -ov \
+        -format UDZO \
+        "$out_dmg"
+    rm -rf "$tmp_dir"
+    if [ "${APPLE_NOTARIZE:-0}" = "1" ] && [ -n "${APPLE_NOTARY_PROFILE:-}" ]; then
+        echo "🛂 正在提交 DMG 進行 Apple 公證 ($out_dmg)..."
+        xcrun notarytool submit "$out_dmg" --keychain-profile "$APPLE_NOTARY_PROFILE" --wait
+        xcrun stapler staple "$out_dmg"
+    fi
+}
+
 echo "💿 正在生成 $DMG_NAME 安裝映像檔..."
-DMG_TEMP_DIR="$PROJECT_ROOT/build/dmg_temp"
-rm -rf "$DMG_TEMP_DIR"
-mkdir -p "$DMG_TEMP_DIR"
-
-cp -R "$APP_BUNDLE" "$DMG_TEMP_DIR/"
 cp -R "$APP_BUNDLE" "$DIST_DIR/"
-ln -s /Applications "$DMG_TEMP_DIR/Applications"
+package_dmg "$APP_BUNDLE" "$DMG_PATH"
 
-# 透過 hdiutil 建立壓縮型 DMG
-hdiutil create -volname "Tianhe Network" \
-    -srcfolder "$DMG_TEMP_DIR" \
-    -ov \
-    -format UDZO \
-    "$DMG_PATH"
-
-rm -rf "$DMG_TEMP_DIR"
+if [ "$SPLIT_ARCH" = "1" ]; then
+    for ARCH in arm64 x86_64; do
+        SPLIT_TAG=$([ "$ARCH" = "arm64" ] && echo "arm64" || echo "intel")
+        SPLIT_APP="$PROJECT_ROOT/build/split_${ARCH}/$APP_NAME.app"
+        SPLIT_DMG="$DIST_DIR/TianheNetwork_v${APP_VER}_mac-${SPLIT_TAG}.dmg"
+        rm -rf "$PROJECT_ROOT/build/split_${ARCH}"
+        mkdir -p "$PROJECT_ROOT/build/split_${ARCH}"
+        cp -R "$APP_BUNDLE" "$SPLIT_APP"
+        lipo "$APP_BUNDLE/Contents/MacOS/tianhe_engine" -thin "$ARCH" -output "$SPLIT_APP/Contents/MacOS/tianhe_engine" 2>/dev/null || true
+        lipo "$APP_BUNDLE/Contents/Frameworks/libtianhe_rust.dylib" -thin "$ARCH" -output "$SPLIT_APP/Contents/Frameworks/libtianhe_rust.dylib" 2>/dev/null || true
+        codesign "${SIGN_ARGS[@]}" "$SPLIT_APP/Contents/Frameworks/libtianhe_rust.dylib"
+        codesign "${SIGN_ARGS[@]}" "$SPLIT_APP/Contents/MacOS/tianhe_engine"
+        codesign "${SIGN_ARGS[@]}" "$SPLIT_APP"
+        package_dmg "$SPLIT_APP" "$SPLIT_DMG"
+        rm -rf "$PROJECT_ROOT/build/split_${ARCH}"
+        echo "✅ 產出單架構精簡 DMG: $SPLIT_DMG"
+    done
+fi
 
 # 8. 輸出產物成果
 FILE_SIZE=$(du -h "$DMG_PATH" | cut -f1)

@@ -45,6 +45,8 @@ class _DesktopSettingsViewState extends State<DesktopSettingsView> {
   bool _isCheckingUpdate = false;
   bool _isAutoStart = false;
   bool _autoConnectOnSelect = false;
+  bool _allowLan = false;
+  bool _closeToTray = true;
 
   @override
   void initState() {
@@ -85,9 +87,13 @@ class _DesktopSettingsViewState extends State<DesktopSettingsView> {
 
   Future<void> _loadMacSettings() async {
     final auto = await MacosNativeProxy.instance.isAutoStartEnabled();
+    final allowLan = await MacosNativeProxy.instance.isAllowLanEnabled();
+    final closeTray = await MacosNativeProxy.instance.isCloseToTrayEnabled();
     if (mounted) {
       setState(() {
         _isAutoStart = auto;
+        _allowLan = allowLan;
+        _closeToTray = closeTray;
       });
     }
   }
@@ -314,6 +320,40 @@ class _DesktopSettingsViewState extends State<DesktopSettingsView> {
                                     ScaffoldMessenger.of(context).showSnackBar(
                                       SnackBar(content: Text(val ? i18n.t('auto_start_snack_on') : i18n.t('auto_start_snack_off'))),
                                     );
+                                  }
+                                },
+                              ),
+                              onTap: () {},
+                            ),
+                            const Divider(color: Colors.white10, height: 1),
+                            _buildActionTile(
+                              icon: Icons.lan_rounded,
+                              title: i18n.t('allow_lan_title'),
+                              subtitle: _allowLan ? i18n.t('allow_lan_on') : i18n.t('allow_lan_off'),
+                              trailing: Switch(
+                                value: _allowLan,
+                                activeColor: DesktopThemeTokens.accentCyan,
+                                onChanged: (val) async {
+                                  await MacosNativeProxy.instance.setAllowLan(val);
+                                  if (mounted) {
+                                    setState(() => _allowLan = val);
+                                  }
+                                },
+                              ),
+                              onTap: () {},
+                            ),
+                            const Divider(color: Colors.white10, height: 1),
+                            _buildActionTile(
+                              icon: Icons.minimize_rounded,
+                              title: i18n.t('close_to_tray_title'),
+                              subtitle: i18n.t('close_to_tray_sub'),
+                              trailing: Switch(
+                                value: _closeToTray,
+                                activeColor: DesktopThemeTokens.accentCyan,
+                                onChanged: (val) async {
+                                  await MacosNativeProxy.instance.setCloseToTray(val);
+                                  if (mounted) {
+                                    setState(() => _closeToTray = val);
                                   }
                                 },
                               ),

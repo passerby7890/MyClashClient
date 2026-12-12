@@ -28,20 +28,21 @@ DEFAULT_IV  = "s303Khc0kIFZtVeX"                  # 16 bytes
 SAMPLE_CONFIG = {
     "Authentication": "天河网络",
     "hosts": [
-        "https://8.218.176.238:3389",
-        "https://8.218.176.238:8443",
-        "https://8.219.196.216:3389"
+        "https://8.219.196.216:3389",
+        "https://8.219.196.216:8443",
+        "https://minnsoft.com",
+        "https://my.acc1688.com"
     ],
     "host_source": "https://portal.thjs789.com/",
     "Customer": "https://t.me/q8891qcom",
     "crisp": "b8b32705-d834-41b5-b6f5-6849fa0679d6",
     "InviteLink": "https://0n21.com/#/register?code=",
-    "latest_version": "3.1.0",
-    "min_version": "3.0.9",
-    "apk_url": "https://8.218.176.238:8443/android.apk",
-    "exe_url": "https://8.218.176.238:8443/setup.exe",
-    "dmg_url": "https://8.218.176.238:8443/mac.dmg",
-    "portable_url": "https://8.218.176.238:8443/Portable.zip",
+    "latest_version": "3.5.0",
+    "min_version": "3.4.0",
+    "apk_url": "https://pkg.acc1688.com/android.apk",
+    "exe_url": "https://download99.oss-cn-hongkong.aliyuncs.com/new/setup.exe",
+    "dmg_url": "https://download99.oss-cn-hongkong.aliyuncs.com/new/mac.dmg",
+    "portable_url": "https://pkg.acc1688.com/Portable.zip",
     "apk_sha256": "5d1df319083596207daad619b7338661ddff3d8c1f11db3e39468b8d25bef645",
     "exe_sha256": "ac1317214eb86f754c404bf8c6d472bd050282ba142acf0461d4fa5d3999391f",
     "changelog": "1. 升级军工级 AES-256 动态混淆加密，端到端保障通信防窃听防篡改

@@ -366,7 +366,7 @@ mod tests {
 
     #[test]
     fn test_is_ip_literal_url_policy() {
-        assert!(NetRacer::is_ip_literal_url("https://8.218.176.238:3389"));
+        assert!(NetRacer::is_ip_literal_url("https://8.219.196.216:3389"));
         assert!(NetRacer::is_ip_literal_url("https://[::1]:8443/api"));
         assert!(!NetRacer::is_ip_literal_url("https://minnsoft.com"));
         assert!(!NetRacer::is_ip_literal_url("https://pkg.acc1688.com/manifest.json"));

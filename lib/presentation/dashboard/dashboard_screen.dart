@@ -55,6 +55,8 @@ class _DashboardScreenState extends State<DashboardScreen>
   late final ShopManager _shopManager;
   bool _isSyncing = false;
   bool _hasCheckedNotice = false;
+  bool _isPreparingConnection = false;
+  bool _cancelDuringPrepare = false;
 
   @override
   void initState() {
@@ -149,7 +151,17 @@ class _DashboardScreenState extends State<DashboardScreen>
 
   /// 一鍵切換連線狀態 (防連擊與狀態防抖 + 單節點切片與閱後即焚)
   Future<void> _handleToggleConnection() async {
-    if (_coreDaemon.state.isConnecting || _coreDaemon.state.isDisconnecting) return;
+    if (_coreDaemon.state.isDisconnecting) return;
+
+    if (_isPreparingConnection) {
+      _cancelDuringPrepare = true;
+      return;
+    }
+
+    if (_coreDaemon.state.isConnecting) {
+      await _coreDaemon.stop();
+      return;
+    }
 
     final isConnected = _coreDaemon.state.isConnected;
     final selected = _subscriptionEngine.selectedNode;
@@ -189,13 +201,26 @@ class _DashboardScreenState extends State<DashboardScreen>
 
       // 單節點切片 + 閱後即焚：動態僅生成選中節點之臨時 config.yaml (啟動後自動抹除)
       try {
-        final configPath = await _subscriptionEngine.prepareConfigForConnection(autoShred: true);
+        _isPreparingConnection = true;
+        _cancelDuringPrepare = false;
+        final String configPath;
+        try {
+          configPath = await _subscriptionEngine.prepareConfigForConnection(autoShred: true);
+        } finally {
+          _isPreparingConnection = false;
+        }
+        if (_cancelDuringPrepare) {
+          await SubscriptionEngine.shredResidualCoreConfigs();
+          return;
+        }
         await _coreDaemon.start(
           configPath: configPath,
           selectedNode: selected.name,
         );
-        // 連線成功後立即對當前節點發起一次真實 TCP 測速，驅動 UI 延遲即時跳動
-        _subscriptionEngine.pingSelectedNode();
+        if (_coreDaemon.state.isConnected) {
+          // 連線成功後立即對當前節點發起一次真實 TCP 測速，驅動 UI 延遲即時跳動
+          _subscriptionEngine.pingSelectedNode();
+        }
       } catch (e) {
         // 連線失敗自救觸發 (若距離上次同步超過 5 分鐘自動刷新訂閱)
         _subscriptionEngine.triggerFailureRescueSync();

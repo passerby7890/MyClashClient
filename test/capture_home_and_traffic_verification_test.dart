@@ -170,14 +170,15 @@ proxies:
 
     // 捕獲主頁截圖
     final homeBoundary = homeKey.currentContext!.findRenderObject() as RenderRepaintBoundary;
-    final homeImg = await homeBoundary.toImage(pixelRatio: 1.0);
-    final homeBytes = await homeImg.toByteData(format: ui.ImageByteFormat.png);
-
-    const artifactDir = r'C:\Users\Nick\.gemini\antigravity-ide\brain\3bbcde00-f4ee-4b76-9442-4e02582e6c20';
-    final homeFile = File('$artifactDir/01_home_full_bleed.png');
-    homeFile.parent.createSync(recursive: true);
-    await homeFile.writeAsBytes(homeBytes!.buffer.asUint8List());
-    print('  [SAVED HOME FULL BLEED] -> ${homeFile.path}');
+    const artifactDir = 'docs/audit_macos/home_traffic';
+    await tester.runAsync(() async {
+      final homeImg = await homeBoundary.toImage(pixelRatio: 1.0);
+      final homeBytes = await homeImg.toByteData(format: ui.ImageByteFormat.png);
+      final homeFile = File('$artifactDir/01_home_full_bleed.png');
+      homeFile.parent.createSync(recursive: true);
+      await homeFile.writeAsBytes(homeBytes!.buffer.asUint8List());
+      print('  [SAVED HOME FULL BLEED] -> ${homeFile.path}');
+    });
 
     // 2. 切換至流量詳情 (Tab 4)
     // 流量詳情在左側選單的 Icon 是 Icons.query_stats_rounded (nav_traffic)
@@ -188,10 +189,13 @@ proxies:
     }
 
     // 捕獲流量詳情截圖
-    final trafficImg = await homeBoundary.toImage(pixelRatio: 1.0);
-    final trafficBytes = await trafficImg.toByteData(format: ui.ImageByteFormat.png);
-    final trafficFile = File('$artifactDir/06_traffic_real_data.png');
-    await trafficFile.writeAsBytes(trafficBytes!.buffer.asUint8List());
-    print('  [SAVED TRAFFIC REAL DATA] -> ${trafficFile.path}');
+    await tester.runAsync(() async {
+      final trafficImg = await homeBoundary.toImage(pixelRatio: 1.0);
+      final trafficBytes = await trafficImg.toByteData(format: ui.ImageByteFormat.png);
+      final trafficFile = File('$artifactDir/06_traffic_real_data.png');
+      trafficFile.parent.createSync(recursive: true);
+      await trafficFile.writeAsBytes(trafficBytes!.buffer.asUint8List());
+      print('  [SAVED TRAFFIC REAL DATA] -> ${trafficFile.path}');
+    });
   });
 }

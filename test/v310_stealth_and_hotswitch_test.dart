@@ -7,12 +7,12 @@ import 'package:flclash_v2board_client/core/utils/error_sanitizer.dart';
 import 'package:flclash_v2board_client/business/subscription/node_model.dart';
 
 void main() {
-  group('🛡️ 天河網絡 v3.5.0 (Build 150) 零洩漏隱密性與節點熱切換全自動化驗收測試', () {
-    test('1. 版本號與 Build Number 單一事實來源對齊 3.5.0+150', () {
-      expect(AppConstants.appVersion, equals('3.5.0'));
-      expect(AppConstants.appBuildNumber, equals(150));
-      expect(AppConstants.fullVersionDisplay, equals('v3.5.0 (Build 150)'));
-      expect(AppConstants.versionTag, equals('v3.5.0'));
+  group('🛡️ 天河網絡 v3.6.0 (Build 160) 零洩漏隱密性與節點熱切換全自動化驗收測試', () {
+    test('1. 版本號與 Build Number 單一事實來源對齊 3.6.0+160', () {
+      expect(AppConstants.appVersion, equals('3.6.0'));
+      expect(AppConstants.appBuildNumber, equals(160));
+      expect(AppConstants.fullVersionDisplay, equals('v3.6.0 (Build 160)'));
+      expect(AppConstants.versionTag, equals('v3.6.0'));
     });
 
     test('2. 常數層 0x5A XOR 混淆解密驗證 (Crisp, DoH, Host 零明文硬編碼)', () {

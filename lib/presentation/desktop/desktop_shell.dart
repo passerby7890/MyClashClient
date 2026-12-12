@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../../business/auth/auth_manager.dart';
 import '../../business/shop/shop_manager.dart';
@@ -6,6 +9,8 @@ import '../../core/constants/app_constants.dart';
 import '../../core/i18n/i18n_service.dart';
 import '../../infrastructure/config/app_config_service.dart';
 import '../../infrastructure/core_daemon/core_daemon.dart';
+import '../../infrastructure/core_daemon/macos_native_proxy.dart';
+import '../../infrastructure/network/exit_ip_probe_service.dart';
 import '../dashboard/widgets/customer_service_modal.dart';
 import '../dashboard/widgets/notice_dialog.dart';
 import '../more/widgets/diagnostics_modal.dart';
@@ -57,17 +62,55 @@ class DesktopShell extends StatefulWidget {
 class _DesktopShellState extends State<DesktopShell> {
   late int _activeNavIndex;
   bool _offlineMode = false;
+  bool _lastCoreConnected = false;
+  String? _lastActiveNodeName;
+  Timer? _exitIpSwitchDebounce;
 
   @override
   void initState() {
     super.initState();
     _activeNavIndex = widget.initialNavIndex;
+    _lastCoreConnected = widget.coreDaemon.state.isConnected;
+    _lastActiveNodeName = widget.coreDaemon.state.activeNodeName;
     I18nService.instance.addListener(_onStateChanged);
     widget.coreDaemon.addListener(_onStateChanged);
     widget.subscriptionEngine.addListener(_onStateChanged);
+    if (!kIsWeb && Platform.isMacOS) {
+      MacosNativeProxy.instance.onTrayToggleConnection = widget.onToggleConnection;
+      MacosNativeProxy.instance.onTrayChangeMode = (mode) {
+        widget.subscriptionEngine.setRoutingMode(mode);
+      };
+    }
   }
 
   void _onStateChanged() {
+    final isConnected = widget.coreDaemon.state.isConnected;
+    final activeNode = widget.coreDaemon.state.activeNodeName;
+    final exitIpEnabled = widget.configService.activeConfig.capabilities.exitIpProbe;
+
+    if (isConnected && !_lastCoreConnected) {
+      _exitIpSwitchDebounce?.cancel();
+      if (exitIpEnabled) {
+        ExitIpProbeService.instance.probeIfConnected(widget.coreDaemon);
+      }
+    } else if (!isConnected && _lastCoreConnected) {
+      _exitIpSwitchDebounce?.cancel();
+      ExitIpProbeService.instance.clear();
+    } else if (isConnected &&
+        activeNode != null &&
+        activeNode.isNotEmpty &&
+        activeNode != _lastActiveNodeName) {
+      _exitIpSwitchDebounce?.cancel();
+      if (exitIpEnabled) {
+        _exitIpSwitchDebounce = Timer(const Duration(milliseconds: 500), () {
+          if (!mounted || !widget.coreDaemon.state.isConnected) return;
+          ExitIpProbeService.instance.probeIfConnected(widget.coreDaemon);
+        });
+      }
+    }
+    _lastCoreConnected = isConnected;
+    _lastActiveNodeName = activeNode;
+
     final warningKey = widget.subscriptionEngine.lastHealthWarningKey;
     if (warningKey != null && mounted) {
       widget.subscriptionEngine.clearHealthWarning();
@@ -87,6 +130,11 @@ class _DesktopShellState extends State<DesktopShell> {
 
   @override
   void dispose() {
+    _exitIpSwitchDebounce?.cancel();
+    if (!kIsWeb && Platform.isMacOS && MacosNativeProxy.instance.onTrayToggleConnection == widget.onToggleConnection) {
+      MacosNativeProxy.instance.onTrayToggleConnection = null;
+      MacosNativeProxy.instance.onTrayChangeMode = null;
+    }
     widget.subscriptionEngine.removeListener(_onStateChanged);
     widget.coreDaemon.removeListener(_onStateChanged);
     I18nService.instance.removeListener(_onStateChanged);
@@ -750,6 +798,7 @@ class _DesktopShellState extends State<DesktopShell> {
           coreDaemon: widget.coreDaemon,
           subscriptionEngine: widget.subscriptionEngine,
           authManager: widget.authManager,
+          configService: widget.configService,
           onToggleConnection: _handleToggleConnectionWithOfflineGuard,
           onSelectNode: () => _switchTab(2),
           enableAnimations: widget.enableAnimations,
@@ -757,6 +806,8 @@ class _DesktopShellState extends State<DesktopShell> {
       case 1:
         return DesktopStoreView(
           shopManager: widget.shopManager,
+          authManager: widget.authManager,
+          configService: widget.configService,
         );
       case 2:
         return DesktopNodesView(
@@ -802,6 +853,7 @@ class _DesktopShellState extends State<DesktopShell> {
           coreDaemon: widget.coreDaemon,
           subscriptionEngine: widget.subscriptionEngine,
           authManager: widget.authManager,
+          configService: widget.configService,
           onToggleConnection: _handleToggleConnectionWithOfflineGuard,
           enableAnimations: widget.enableAnimations,
         );

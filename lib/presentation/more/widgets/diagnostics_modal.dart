@@ -1,14 +1,17 @@
 // lib/presentation/more/widgets/diagnostics_modal.dart
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
+import 'package:path_provider/path_provider.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/i18n/i18n_service.dart';
+import '../../../core/rust/tianhe_rust_bridge.dart';
 import '../../../infrastructure/core_daemon/core_daemon.dart';
 import '../../../infrastructure/core_daemon/core_state.dart';
 import '../../../infrastructure/config/app_config_service.dart';
@@ -99,6 +102,7 @@ class DiagnosticsModal extends StatefulWidget {
 
 class _DiagnosticsModalState extends State<DiagnosticsModal> {
   bool _isRunningAll = false;
+  bool _isExportingDiag = false;
   late List<DiagnosticItem> _items;
 
   @override
@@ -457,9 +461,81 @@ class _DiagnosticsModalState extends State<DiagnosticsModal> {
               },
             ),
           ),
+          if (widget.configService.activeConfig.capabilities.diagnosticExport)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+              child: OutlinedButton.icon(
+                onPressed: _isExportingDiag ? null : _exportEncryptedDiagnostics,
+                icon: _isExportingDiag
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: AppTheme.primaryCyan),
+                      )
+                    : const Icon(Icons.enhanced_encryption_rounded, size: 16),
+                label: Text(I18nService.instance.t('diag_export_thdiag')),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppTheme.primaryCyan,
+                  side: BorderSide(color: AppTheme.primaryCyan.withOpacity(0.45)),
+                  minimumSize: const Size(double.infinity, 42),
+                ),
+              ),
+            ),
         ],
       ),
     );
+  }
+
+  Future<void> _exportEncryptedDiagnostics() async {
+    if (_isExportingDiag) return;
+    setState(() => _isExportingDiag = true);
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final ts = DateTime.now().millisecondsSinceEpoch;
+      final outPath = '${dir.path}${Platform.pathSeparator}tianhe_diag_$ts.thdiag';
+      final payload = {
+        'version': AppConstants.appVersion,
+        'build': AppConstants.appBuildNumber,
+        'platform': Platform.operatingSystem,
+        'routing_mode': widget.coreDaemon.proxyMode.name,
+        'connected': widget.coreDaemon.state.isConnected,
+        'timestamp_utc': DateTime.now().toUtc().toIso8601String(),
+        'checks': _items
+            .map((e) => {
+                  'title': e.title,
+                  'status': e.status.name,
+                  'latency_ms': e.latencyMs,
+                })
+            .toList(),
+      };
+      final res = await TianheRustBridge.instance.exportDiagnosticBundle(
+        payloadJson: jsonEncode(payload),
+        outputPath: outPath,
+      );
+      if (!mounted) return;
+      final i18n = I18nService.instance;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            res != null
+                ? i18n.t('diag_export_thdiag_ok', {'path': res.path})
+                : i18n.t('diag_export_thdiag_err'),
+          ),
+          backgroundColor: res != null ? AppTheme.successEmerald : AppTheme.dangerRose,
+        ),
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(I18nService.instance.t('diag_export_thdiag_err')),
+            backgroundColor: AppTheme.dangerRose,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isExportingDiag = false);
+    }
   }
 
   Color _getDetailColor(DiagnosticStatus status) {

@@ -131,9 +131,9 @@ def main():
     # 3. 審查候選 API 叢集延遲與連通性
     print("\n[測試 3] 候選 API 叢集延遲與連通性競速實測...")
     api_candidates = [
-        ("API 節點 1 (3389)", "https://8.218.176.238:3389/api/v1/passport/auth/login"),
-        ("API 節點 2 (8443)", "https://8.218.176.238:8443/api/v1/passport/auth/login"),
-        ("API 節點 3 (3389)", "https://8.219.196.216:3389/api/v1/passport/auth/login"),
+        ("API 節點 1 (3389)", "https://8.219.196.216:3389/api/v1/passport/auth/login"),
+        ("API 節點 2 (8443)", "https://8.219.196.216:8443/api/v1/passport/auth/login"),
+        ("API 域名 (minnsoft)", "https://minnsoft.com/api/v1/passport/auth/login"),
         ("官網 SPA 門戶", "https://portal.thjs789.com/"),
     ]
     

@@ -3,8 +3,11 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/rust/tianhe_rust_bridge.dart';
 import '../../core/utils/error_sanitizer.dart';
@@ -22,6 +25,38 @@ class MacosNativeProxy {
       String.fromCharCodes(bytes.map((b) => b ^ _xorMask));
   static String get _legacyCoreName => _dec(const [55, 51, 50, 53, 55, 53]);
 
+  /// TN2206 合規：永不原地修改 .app Bundle 內二進位，改於 Application Support 隔離目錄保存 root:wheel 04755 TUN 執行檔
+  static const String privilegedTunBinaryPath =
+      '/Library/Application Support/TianheNetwork/tianhe_engine';
+  static const MethodChannel _windowChannel = MethodChannel('tianhe/window');
+  static const String _prefAllowLanKey = 'tianhe_mac_allow_lan';
+  static const String _prefCloseToTrayKey = 'tianhe_mac_close_to_tray';
+
+  static const List<String> domesticBypassDomains = [
+    '127.0.0.1',
+    'localhost',
+    '*.local',
+    '192.168.*',
+    '10.*',
+    '172.16.*',
+    '*.xfyun.cn',
+    '*.sogou.com',
+    '*.jd.com',
+    '*.360buyimg.com',
+    '*.zhimg.com',
+    '*.taobao.com',
+    '*.tmall.com',
+    '*.alipay.com',
+    '*.weixin.qq.com',
+    '*.qq.com',
+    '*.baidu.com',
+    '*.163.com',
+    '*.bilibili.com',
+    '*.douyin.com',
+    '*.meituan.com',
+    '*.12306.cn',
+  ];
+
   static MacosNativeProxy? _instance;
   static MacosNativeProxy get instance => _instance ??= MacosNativeProxy._();
 
@@ -33,6 +68,8 @@ class MacosNativeProxy {
 
   /// 當核心進程非預期退出時回呼 UI 同步斷線狀態
   VoidCallback? onUnexpectedExit;
+  VoidCallback? onTrayToggleConnection;
+  ValueChanged<String>? onTrayChangeMode;
 
   Timer? _networkMonitorTimer;
   String _lastNetworkServicesSig = '';
@@ -70,7 +107,92 @@ class MacosNativeProxy {
     _pendingSwitchTask = null;
   }
 
-  MacosNativeProxy._();
+  MacosNativeProxy._() {
+    _initWindowChannelListener();
+  }
+
+  void _initWindowChannelListener() {
+    if (kIsWeb || !Platform.isMacOS) return;
+    try {
+      _windowChannel.setMethodCallHandler((call) async {
+        if (call.method == 'onTrayToggleConnection') {
+          onTrayToggleConnection?.call();
+        } else if (call.method == 'onTrayChangeMode') {
+          final mode = call.arguments?.toString();
+          if (mode != null && mode.isNotEmpty) {
+            onTrayChangeMode?.call(mode);
+          }
+        }
+      });
+    } catch (_) {}
+  }
+
+  Future<void> updateTrayState({
+    required bool connected,
+    required String nodeName,
+    required String mode,
+  }) async {
+    if (kIsWeb || !Platform.isMacOS) return;
+    try {
+      await _windowChannel.invokeMethod('updateTrayState', {
+        'connected': connected,
+        'nodeName': nodeName,
+        'mode': mode,
+      });
+    } catch (_) {}
+  }
+
+  Future<bool> isCloseToTrayEnabled() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getBool(_prefCloseToTrayKey) ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  Future<void> setCloseToTray(bool enabled) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_prefCloseToTrayKey, enabled);
+    } catch (_) {}
+    if (!kIsWeb && Platform.isMacOS) {
+      try {
+        await _windowChannel.invokeMethod('setCloseToTray', enabled);
+      } catch (_) {}
+    }
+  }
+
+  Future<bool> isAllowLanEnabled() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getBool(_prefAllowLanKey) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> setAllowLan(bool enabled, {int controllerPort = 9090}) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_prefAllowLanKey, enabled);
+    } catch (_) {}
+    if (!isCoreRunning) return true;
+    try {
+      final client = _getControllerClient();
+      final req = await client.patchUrl(Uri.parse('http://127.0.0.1:$controllerPort/configs'));
+      req.headers.contentType = ContentType.json;
+      if (_secret.isNotEmpty) {
+        req.headers.set('Authorization', 'Bearer $_secret');
+      }
+      req.write(jsonEncode({'allow-lan': enabled}));
+      final res = await req.close().timeout(const Duration(milliseconds: 600));
+      await res.drain();
+      return res.statusCode == 200 || res.statusCode == 204;
+    } catch (_) {
+      return false;
+    }
+  }
 
   HttpClient _getControllerClient() {
     if (_controllerClient != null) return _controllerClient!;
@@ -167,11 +289,7 @@ class MacosNativeProxy {
         await Process.run('networksetup', [
           '-setproxybypassdomains',
           service,
-          '127.0.0.1',
-          'localhost',
-          '*.local',
-          '192.168.*',
-          '10.*',
+          ...domesticBypassDomains,
         ]);
       }
 
@@ -354,6 +472,7 @@ class MacosNativeProxy {
     int mixedPort = 7890,
     int controllerPort = 9090,
     String? secret,
+    bool useTunHelper = false,
   }) async {
     if (kIsWeb || !Platform.isMacOS) return false;
 
@@ -371,8 +490,12 @@ class MacosNativeProxy {
       await Future.delayed(const Duration(milliseconds: 100));
     } catch (_) {}
 
-    // 2. 獲取並確認二進位執行檔執行權限
-    final exePath = getMihomoExecutablePath();
+    // 2. 獲取並確認二進位執行檔執行權限 (若為 TUN 模式且外置提權引擎經 SHA-256 驗證就緒則優先採用)
+    String exePath = getMihomoExecutablePath();
+    if (useTunHelper && await isTunPrivileged() && File(privilegedTunBinaryPath).existsSync()) {
+      exePath = privilegedTunBinaryPath;
+      SafeLog.d('[MacosNativeProxy] 採用 TN2206 合規隔離路徑啟動 TUN 核心');
+    }
     final exeFile = File(exePath);
     if (!await exeFile.exists()) {
       SafeLog.d('[MacosNativeProxy] 警告: 未找到本地引擎執行檔');
@@ -501,7 +624,7 @@ class MacosNativeProxy {
   }
 
   /// 停止核心連線與關閉系統代理
-  Future<void> stopCore() async {
+  Future<void> stopCore({int controllerPort = 9090}) async {
     _isStopping = true;
     _pendingSwitchTask = null;
     _stopNetworkMonitor();
@@ -513,11 +636,31 @@ class MacosNativeProxy {
       await disableSystemProxy();
 
       if (proc != null) {
+        HttpClient? cleanupClient;
+        try {
+          cleanupClient = HttpClient()..connectionTimeout = const Duration(milliseconds: 250);
+          cleanupClient.findProxy = (uri) => 'DIRECT';
+          final req = await cleanupClient
+              .deleteUrl(Uri.parse('http://127.0.0.1:$controllerPort/connections'))
+              .timeout(const Duration(milliseconds: 250));
+          if (_secret.isNotEmpty) {
+            req.headers.set('Authorization', 'Bearer $_secret');
+          }
+          final res = await req.close().timeout(const Duration(milliseconds: 250));
+          await res.drain();
+        } catch (_) {
+        } finally {
+          cleanupClient?.close(force: true);
+        }
+
         try {
           proc.kill(ProcessSignal.sigterm);
-          await Future.delayed(const Duration(milliseconds: 100));
-          proc.kill(ProcessSignal.sigkill);
-        } catch (_) {}
+          await proc.exitCode.timeout(const Duration(milliseconds: 800));
+        } catch (_) {
+          try {
+            proc.kill(ProcessSignal.sigkill);
+          } catch (_) {}
+        }
       }
 
       if (!kIsWeb && Platform.isMacOS) {
@@ -818,6 +961,14 @@ class MacosNativeProxy {
   Future<bool> setAutoStart(bool enable) async {
     if (kIsWeb || !Platform.isMacOS) return false;
 
+    // macOS 13+ 優先使用原生物理 SMAppService 登入項註冊，失敗則自動降級至 LaunchAgents plist
+    try {
+      final ok = await _windowChannel.invokeMethod<bool>('setLaunchAtLogin', enable);
+      if (ok == true) {
+        return true;
+      }
+    } catch (_) {}
+
     try {
       final plistFile = File(_launchAgentPlistPath);
       if (enable) {
@@ -860,16 +1011,30 @@ class MacosNativeProxy {
   static bool? mockIsAdmin;
   static bool? mockIsWintun;
 
-  /// 檢查 macOS 引擎二進位 (tianhe_engine) 是否已授予 setuid root (僅引擎提權，UI 永遠以一般使用者安全運行)
+  Future<String?> _sha256File(String filePath) async {
+    try {
+      final f = File(filePath);
+      if (!await f.exists()) return null;
+      final bytes = await f.readAsBytes();
+      return sha256.convert(bytes).toString();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 檢查 macOS TN2206 合規外置引擎 (/Library/Application Support/TianheNetwork/tianhe_engine)
+  /// 是否具備 root:wheel + setuid (04755) 且 SHA-256 與 .app 隨附核心完全一致
   Future<bool> isTunPrivileged() async {
     if (mockIsAdmin != null) return mockIsAdmin!;
     if (kIsWeb || !Platform.isMacOS) return false;
-    final exePath = getMihomoExecutablePath();
-    if (exePath.contains('/AppTranslocation/')) {
+    final bundleExePath = getMihomoExecutablePath();
+    if (bundleExePath.contains('/AppTranslocation/')) {
       return false;
     }
+    final privFile = File(privilegedTunBinaryPath);
+    if (!await privFile.exists()) return false;
     try {
-      final res = await Process.run('stat', ['-f', '%u:%p', exePath]);
+      final res = await Process.run('stat', ['-f', '%u:%p', privilegedTunBinaryPath]);
       if (res.exitCode != 0) return false;
       final parts = res.stdout.toString().trim().split(':');
       if (parts.length != 2) return false;
@@ -877,26 +1042,40 @@ class MacosNativeProxy {
       final modeOctal = parts[1].trim();
       final hasSetuid = modeOctal.length >= 4 &&
           const {'4', '5', '6', '7'}.contains(modeOctal[modeOctal.length - 4]);
-      return uid == '0' && hasSetuid;
+      if (uid != '0' || !hasSetuid) return false;
+
+      if (File(bundleExePath).existsSync()) {
+        final privHash = await _sha256File(privilegedTunBinaryPath);
+        final bundleHash = await _sha256File(bundleExePath);
+        if (privHash == null || bundleHash == null || privHash != bundleHash) {
+          return false;
+        }
+      }
+      return true;
     } catch (_) {
       return false;
     }
   }
 
-  /// 僅對 tianhe_engine 核心二進位申請一次性 setuid 授權 (絕不以 root 重啟 Flutter UI)
+  /// TN2206 合規授權：複製引擎至 /Library/Application Support/TianheNetwork/tianhe_engine 並授予 setuid，嚴禁原地修改 .app 簽章
   Future<bool> authorizeTunPrivileged() async {
     if (mockIsAdmin != null) return true;
     if (kIsWeb || !Platform.isMacOS) return false;
-    final exePath = getMihomoExecutablePath();
-    if (exePath.contains('/AppTranslocation/')) {
-      SafeLog.d('[MacosNativeProxy] AppTranslocation 沙盒唯讀路徑無法授予 setuid，請先拖曳至 /Applications');
+    final srcExePath = getMihomoExecutablePath();
+    if (srcExePath.contains('/AppTranslocation/')) {
+      SafeLog.d('[MacosNativeProxy] AppTranslocation 沙盒唯讀路徑無法安裝外置引擎，請先拖曳至 /Applications');
       return false;
     }
     try {
-      final escaped = exePath.replaceAll('"', '\\"');
+      final srcEsc = srcExePath.replaceAll('"', '\\"');
+      final dstEsc = privilegedTunBinaryPath.replaceAll('"', '\\"');
+      final dstDirEsc = '/Library/Application Support/TianheNetwork';
+      final shellCmd =
+          'mkdir -p "$dstDirEsc" && cp -f "$srcEsc" "$dstEsc" && chown root:wheel "$dstEsc" && chmod 4755 "$dstEsc" && xattr -cr "$dstEsc"';
+      final osaEsc = shellCmd.replaceAll('"', '\\"');
       final res = await Process.run('osascript', [
         '-e',
-        'do shell script "chown root:wheel \\"$escaped\\" && chmod 4755 \\"$escaped\\"" with administrator privileges',
+        'do shell script "$osaEsc" with administrator privileges',
       ]);
       if (res.exitCode != 0) return false;
       return await isTunPrivileged();

@@ -2,7 +2,7 @@ name: flclash_v2board_client
 description: Tianhe Network Desktop Client with Multi-tier Encrypted Routing and Auto Updater.
 publish_to: 'none'
 
-version: 3.5.0+150
+version: 3.6.0+160
 
 environment:
   sdk: '>=3.0.0 <4.0.0'

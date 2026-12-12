@@ -1,6 +1,8 @@
 // lib/presentation/profile/ticket_screen.dart
 
+import 'dart:io';
 import 'package:flutter/material.dart';
+import '../../core/constants/app_constants.dart';
 import '../../core/i18n/i18n_service.dart';
 import '../../core/network/dio_client.dart';
 import '../../core/theme/app_theme.dart';
@@ -363,62 +365,303 @@ class _TicketScreenState extends State<TicketScreen> {
             ? i18n.t('ticket_priority_high')
             : (level == 2 ? i18n.t('ticket_priority_med') : i18n.t('ticket_priority_low'));
 
-        return Container(
-          margin: const EdgeInsets.only(bottom: 12),
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: AppTheme.darkCard,
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: InkWell(
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: Colors.white.withOpacity(0.08)),
-            boxShadow: [
-              BoxShadow(color: Colors.black.withOpacity(0.2), blurRadius: 8, offset: const Offset(0, 2)),
-            ],
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: statusColor.withOpacity(0.18),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      statusText,
-                      style: TextStyle(color: statusColor, fontSize: 12, fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: Colors.orange.withOpacity(0.18),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      priorityLabel,
-                      style: const TextStyle(color: Colors.orangeAccent, fontSize: 12, fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                  const Spacer(),
-                  Text('#$id', style: TextStyle(color: Colors.white.withOpacity(0.4), fontSize: 13)),
+            onTap: () => _openTicketDetail(ticket),
+            child: Ink(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: AppTheme.darkCard,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: Colors.white.withOpacity(0.08)),
+                boxShadow: [
+                  BoxShadow(color: Colors.black.withOpacity(0.2), blurRadius: 8, offset: const Offset(0, 2)),
                 ],
               ),
-              const SizedBox(height: 12),
-              Text(
-                subject,
-                style: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.white,
-                ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: statusColor.withOpacity(0.18),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          statusText,
+                          style: TextStyle(color: statusColor, fontSize: 12, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: Colors.orange.withOpacity(0.18),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          priorityLabel,
+                          style: const TextStyle(color: Colors.orangeAccent, fontSize: 12, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      const Spacer(),
+                      Text('#$id', style: TextStyle(color: Colors.white.withOpacity(0.4), fontSize: 13)),
+                      const SizedBox(width: 4),
+                      Icon(Icons.chevron_right_rounded, size: 18, color: Colors.white.withOpacity(0.4)),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    subject,
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                    ),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
         );
       },
+    );
+  }
+
+  Future<void> _openTicketDetail(Map<String, dynamic> ticketSummary) async {
+    final i18n = I18nService.instance;
+    final ticketId = ticketSummary['id'];
+    final subject = ticketSummary['subject']?.toString() ?? '#$ticketId';
+    final replyController = TextEditingController();
+    bool isLoading = true;
+    bool isSending = false;
+    bool attachDiag = false;
+    String? errorMsg;
+    Map<String, dynamic>? detailData;
+    bool initialized = false;
+
+    Future<void> loadDetail(StateSetter setDialogState) async {
+      setDialogState(() {
+        isLoading = true;
+        errorMsg = null;
+      });
+      try {
+        final resp = await widget.dioClient.get('/api/v1/user/ticket/fetch?id=$ticketId');
+        if (resp.data is Map && resp.data['data'] is Map) {
+          detailData = Map<String, dynamic>.from(resp.data['data'] as Map);
+        } else {
+          detailData = Map<String, dynamic>.from(ticketSummary);
+        }
+        setDialogState(() => isLoading = false);
+      } catch (e) {
+        setDialogState(() {
+          errorMsg = ErrorSanitizer.sanitize(e);
+          isLoading = false;
+        });
+      }
+    }
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          if (!initialized) {
+            initialized = true;
+            Future.microtask(() => loadDetail(setDialogState));
+          }
+          final status = (detailData?['status'] ?? ticketSummary['status'] ?? 0) as int;
+          final isClosed = status == 1;
+          final rawMessages = (detailData?['message'] is List)
+              ? (detailData!['message'] as List).whereType<Map>().map((m) => Map<String, dynamic>.from(m)).toList()
+              : <Map<String, dynamic>>[];
+
+          return Dialog(
+            backgroundColor: Colors.transparent,
+            insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 560, maxHeight: 640),
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: AppTheme.darkCard,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: Colors.white.withOpacity(0.1)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '#$ticketId · $subject',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      if (!isClosed)
+                        TextButton(
+                          onPressed: isSending
+                              ? null
+                              : () async {
+                                  setDialogState(() => isSending = true);
+                                  try {
+                                    await widget.dioClient.post('/api/v1/user/ticket/close', data: {'id': ticketId});
+                                    if (ctx.mounted) Navigator.pop(ctx);
+                                    _fetchTickets();
+                                    if (mounted) {
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(content: Text(i18n.t('ticket_closed_success'))),
+                                      );
+                                    }
+                                  } catch (e) {
+                                    setDialogState(() => isSending = false);
+                                    if (mounted) {
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(content: Text(ErrorSanitizer.sanitize(e))),
+                                      );
+                                    }
+                                  }
+                                },
+                          child: Text(i18n.t('ticket_close_btn'), style: const TextStyle(color: Colors.orangeAccent, fontSize: 12)),
+                        ),
+                      IconButton(
+                        icon: const Icon(Icons.close_rounded, color: Colors.white54, size: 20),
+                        onPressed: () => Navigator.pop(ctx),
+                      ),
+                    ],
+                  ),
+                  const Divider(color: Colors.white12),
+                  Expanded(
+                    child: isLoading
+                        ? const Center(child: CircularProgressIndicator())
+                        : errorMsg != null
+                            ? Center(child: Text(errorMsg!, style: const TextStyle(color: Colors.redAccent)))
+                            : ListView.builder(
+                                padding: const EdgeInsets.symmetric(vertical: 8),
+                                itemCount: rawMessages.length,
+                                itemBuilder: (_, idx) {
+                                  final msg = rawMessages[idx];
+                                  final isMe = msg['is_me'] == true || msg['is_me'] == 1;
+                                  final body = msg['message']?.toString() ?? '';
+                                  return Align(
+                                    alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
+                                    child: Container(
+                                      margin: const EdgeInsets.only(bottom: 10),
+                                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                      constraints: const BoxConstraints(maxWidth: 420),
+                                      decoration: BoxDecoration(
+                                        color: isMe ? AppTheme.cyanAccent.withOpacity(0.14) : AppTheme.darkBackground,
+                                        borderRadius: BorderRadius.circular(12),
+                                        border: Border.all(
+                                          color: isMe ? AppTheme.cyanAccent.withOpacity(0.35) : Colors.white.withOpacity(0.08),
+                                        ),
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            isMe ? i18n.t('ticket_sender_me') : i18n.t('ticket_sender_support'),
+                                            style: TextStyle(
+                                              color: isMe ? AppTheme.cyanAccent : const Color(0xFF10B981),
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Text(body, style: const TextStyle(color: Colors.white, fontSize: 13, height: 1.45)),
+                                        ],
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                  ),
+                  if (!isClosed) ...[
+                    const Divider(color: Colors.white12),
+                    CheckboxListTile(
+                      value: attachDiag,
+                      onChanged: (v) => setDialogState(() => attachDiag = v ?? false),
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      activeColor: AppTheme.cyanAccent,
+                      title: Text(
+                        i18n.t('ticket_attach_snapshot'),
+                        style: const TextStyle(color: Colors.white70, fontSize: 12),
+                      ),
+                    ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: replyController,
+                            maxLines: 2,
+                            minLines: 1,
+                            style: const TextStyle(color: Colors.white, fontSize: 13),
+                            decoration: InputDecoration(
+                              hintText: i18n.t('ticket_reply_hint'),
+                              hintStyle: TextStyle(color: Colors.white.withOpacity(0.35), fontSize: 12),
+                              filled: true,
+                              fillColor: AppTheme.darkBackground,
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                borderSide: BorderSide(color: Colors.white.withOpacity(0.12)),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        ElevatedButton(
+                          onPressed: isSending
+                              ? null
+                              : () async {
+                                  final txt = replyController.text.trim();
+                                  if (txt.isEmpty) return;
+                                  final diagLine = attachDiag
+                                      ? '\n\n[Diagnostics: v${AppConstants.appVersion} (${AppConstants.appBuildNumber}) | ${Platform.operatingSystem}]'
+                                      : '';
+                                  setDialogState(() => isSending = true);
+                                  try {
+                                    await widget.dioClient.post(
+                                      '/api/v1/user/ticket/reply',
+                                      data: {'id': ticketId, 'message': '$txt$diagLine'},
+                                    );
+                                    replyController.clear();
+                                    setDialogState(() => isSending = false);
+                                    await loadDetail(setDialogState);
+                                    _fetchTickets();
+                                  } catch (e) {
+                                    setDialogState(() => isSending = false);
+                                    if (mounted) {
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(content: Text(ErrorSanitizer.sanitize(e))),
+                                      );
+                                    }
+                                  }
+                                },
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppTheme.cyanAccent,
+                            foregroundColor: Colors.black,
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          child: Text(i18n.t('ticket_reply_btn'), style: const TextStyle(fontWeight: FontWeight.bold)),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        },
+      ),
     );
   }
 }

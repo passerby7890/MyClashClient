@@ -16,6 +16,7 @@ import '../../core/storage/secure_storage_service.dart';
 import '../../core/utils/error_sanitizer.dart';
 import '../../infrastructure/config/app_config_service.dart';
 import '../../infrastructure/core_daemon/core_daemon.dart';
+import '../../infrastructure/core_daemon/core_state.dart';
 import '../auth/auth_manager.dart';
 import 'config_generator.dart';
 import 'node_model.dart';
@@ -542,21 +543,35 @@ class SubscriptionEngine extends ChangeNotifier {
     return fastest;
   }
 
-  /// 連線後真連通檢驗 (True Tunnel 204 Check)
-  Future<bool> verifyTunnelConnectivity({Duration timeout = const Duration(seconds: 3)}) async {
+  /// 連線後真連通檢驗 (True Tunnel 204 Check：支援 cp.cloudflare.com + gstatic 雙端點容錯)
+  Future<bool> verifyTunnelConnectivity({Duration timeout = const Duration(seconds: 4)}) async {
     if (!_coreDaemon.state.isConnected) return false;
-    try {
-      final client = HttpClient()..connectionTimeout = timeout;
-      client.findProxy = (uri) => 'PROXY 127.0.0.1:7890';
-
-      final req = await client.getUrl(Uri.parse('https://www.gstatic.com/generate_204')).timeout(timeout);
-      final res = await req.close().timeout(timeout);
-      await res.drain();
-      client.close();
-      return res.statusCode == 204 || res.statusCode == 200;
-    } catch (_) {
-      return false;
+    final probeUrls = _coreDaemon.proxyMode == ProxyMode.direct
+        ? const [
+            'https://connect.rom.miui.com/generate_204',
+            'https://cp.cloudflare.com/generate_204',
+          ]
+        : const [
+            'https://cp.cloudflare.com/generate_204',
+            'https://www.gstatic.com/generate_204',
+          ];
+    for (final url in probeUrls) {
+      HttpClient? client;
+      try {
+        client = HttpClient()..connectionTimeout = timeout;
+        client.findProxy = (uri) => 'PROXY 127.0.0.1:7890';
+        final req = await client.getUrl(Uri.parse(url)).timeout(timeout);
+        final res = await req.close().timeout(timeout);
+        await res.drain();
+        if (res.statusCode == 204 || res.statusCode == 200) {
+          return true;
+        }
+      } catch (_) {
+      } finally {
+        client?.close(force: true);
+      }
     }
+    return false;
   }
 
   @visibleForTesting
@@ -569,9 +584,13 @@ class SubscriptionEngine extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 觸發連線後自動健康檢查與避障自救 (所有節點皆無法連通時自動安全斷開以防死鎖斷網)
+  /// 觸發連線後自動健康檢查與避障自救 (最多輪詢 3 個備援節點；所有節點皆無法連通時自動安全斷開以防死鎖斷網)
   Future<void> checkTunnelHealthAndFailover() async {
     if (!_coreDaemon.state.isConnected) return;
+    if (_coreDaemon.proxyMode == ProxyMode.direct) {
+      _lastHealthWarningKey = null;
+      return;
+    }
 
     final isAlive = await verifyTunnelConnectivity();
     if (isAlive) {
@@ -589,12 +608,17 @@ class SubscriptionEngine extends ChangeNotifier {
         return latA.compareTo(latB);
       });
 
-      await selectNode(candidates.first);
-      await Future.delayed(const Duration(milliseconds: 250));
-      final failoverAlive = await verifyTunnelConnectivity();
-      if (failoverAlive) {
-        _lastHealthWarningKey = null;
-        return;
+      final maxTries = candidates.length < 3 ? candidates.length : 3;
+      for (int i = 0; i < maxTries; i++) {
+        if (!_coreDaemon.state.isConnected) return;
+        await selectNode(candidates[i]);
+        await Future.delayed(const Duration(milliseconds: 350));
+        final failoverAlive = await verifyTunnelConnectivity();
+        if (failoverAlive) {
+          _lastHealthWarningKey = null;
+          SafeLog.d('[SubscriptionEngine] 自動避障切換至健康節點 (${i + 1}/$maxTries) 成功');
+          return;
+        }
       }
     }
 

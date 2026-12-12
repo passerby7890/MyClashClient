@@ -1,5 +1,6 @@
 // lib/presentation/dashboard/dashboard_screen.dart
 
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -220,6 +221,7 @@ class _DashboardScreenState extends State<DashboardScreen>
         if (_coreDaemon.state.isConnected) {
           // 連線成功後立即對當前節點發起一次真實 TCP 測速，驅動 UI 延遲即時跳動
           _subscriptionEngine.pingSelectedNode();
+          unawaited(_subscriptionEngine.checkTunnelHealthAndFailover());
         }
       } catch (e) {
         // 連線失敗自救觸發 (若距離上次同步超過 5 分鐘自動刷新訂閱)

@@ -93,6 +93,21 @@ class CoreDaemon extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> _syncMacosSystemProxyBypass(ProxyMode mode) async {
+    if (kIsWeb || !Platform.isMacOS || !_state.isConnected) return;
+    if (mode == ProxyMode.tun) return;
+    if (!MacosNativeProxy.instance.isProxyEnabled) return;
+    try {
+      await MacosNativeProxy.instance.enableSystemProxy(
+        host: '127.0.0.1',
+        port: 7890,
+        bypassDomains: mode == ProxyMode.global
+            ? MacosNativeProxy.lanOnlyBypassDomains
+            : null,
+      );
+    } catch (_) {}
+  }
+
   /// 動態切換分流模式 (rule: 規則分流, global: 全域代理, direct: 直連模式, tun: 虛擬網卡)
   Future<void> setProxyMode(ProxyMode mode) async {
     if (_proxyMode == mode) return;
@@ -116,6 +131,7 @@ class CoreDaemon extends ChangeNotifier {
         await res.drain();
         client.close();
         await closeAllConnections();
+        await _syncMacosSystemProxyBypass(mode);
         SafeLog.d('[CoreDaemon] 已熱切換分流模式為: $modeStr');
       } catch (_) {
         SafeLog.d('[CoreDaemon] 熱切換分流模式略過');
@@ -165,6 +181,7 @@ class CoreDaemon extends ChangeNotifier {
           selectedNode: selectedNode,
           secret: _controllerSecret,
           useTunHelper: _proxyMode == ProxyMode.tun,
+          bypassDomestic: _proxyMode != ProxyMode.global,
         );
         if (_cancelRequestedDuringConnect || opSeq != _lifecycleOpSeq) {
           await MacosNativeProxy.instance.stopCore();
@@ -330,6 +347,7 @@ class CoreDaemon extends ChangeNotifier {
     await closeAllConnections();
     _proxyMode = ProxyModeRoutingExt.fromRoutingString(lower);
     _setState(_state.copyWith(proxyMode: _proxyMode));
+    await _syncMacosSystemProxyBypass(_proxyMode);
   }
 
   /// 真實重啟核心 (用於進出 TUN 虛擬網卡模式時，重新下發含 tun: enable 的完整配置)
@@ -353,6 +371,7 @@ class CoreDaemon extends ChangeNotifier {
           selectedNode: selectedNode,
           secret: _controllerSecret,
           useTunHelper: _proxyMode == ProxyMode.tun,
+          bypassDomestic: _proxyMode != ProxyMode.global,
         );
         if (!success) {
           throw Exception('本地網路隧道核心重啟失敗');

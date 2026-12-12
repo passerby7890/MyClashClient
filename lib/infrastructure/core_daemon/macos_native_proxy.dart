@@ -57,6 +57,15 @@ class MacosNativeProxy {
     '*.12306.cn',
   ];
 
+  static const List<String> lanOnlyBypassDomains = [
+    '127.0.0.1',
+    'localhost',
+    '*.local',
+    '192.168.*',
+    '10.*',
+    '172.16.*',
+  ];
+
   static MacosNativeProxy? _instance;
   static MacosNativeProxy get instance => _instance ??= MacosNativeProxy._();
 
@@ -269,6 +278,7 @@ class MacosNativeProxy {
   Future<bool> enableSystemProxy({
     String host = '127.0.0.1',
     int port = 7890,
+    List<String>? bypassDomains,
   }) async {
     if (kIsWeb || !Platform.isMacOS) return false;
 
@@ -289,7 +299,7 @@ class MacosNativeProxy {
         await Process.run('networksetup', [
           '-setproxybypassdomains',
           service,
-          ...domesticBypassDomains,
+          ...(bypassDomains ?? domesticBypassDomains),
         ]);
       }
 
@@ -473,6 +483,7 @@ class MacosNativeProxy {
     int controllerPort = 9090,
     String? secret,
     bool useTunHelper = false,
+    bool bypassDomestic = true,
   }) async {
     if (kIsWeb || !Platform.isMacOS) return false;
 
@@ -569,7 +580,7 @@ class MacosNativeProxy {
       // 4. 等待 9090 端口 REST API 健康檢查
       final isHealthy = await _waitForControllerReady(
         port: controllerPort,
-        timeoutMs: 6000,
+        timeoutMs: 10000,
       );
       if (!isHealthy) {
         SafeLog.d('[MacosNativeProxy] 控制器健康檢查超時，終止啟動');
@@ -579,7 +590,11 @@ class MacosNativeProxy {
 
       // 6. 閱後即焚：核心已載入記憶體，<= 100ms 內安全抹除暫存設定檔 (含退避重試)
       await _safeShredFileWithRetry(configPath);
-      await enableSystemProxy(host: '127.0.0.1', port: mixedPort);
+      await enableSystemProxy(
+        host: '127.0.0.1',
+        port: mixedPort,
+        bypassDomains: bypassDomestic ? null : lanOnlyBypassDomains,
+      );
 
       return true;
     } catch (_) {

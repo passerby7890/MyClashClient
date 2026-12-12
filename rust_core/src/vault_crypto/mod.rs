@@ -200,9 +200,9 @@ impl VaultCrypto {
         }
 
         let canonical = Self::canonicalize_jcs_without_sig(&root)?;
-        const CONFIG_SIGN_DOMAIN_PREFIX: &[u8] = b"tianhe-config-v1\n";
-        let mut msg = Vec::with_capacity(CONFIG_SIGN_DOMAIN_PREFIX.len() + canonical.len());
-        msg.extend_from_slice(CONFIG_SIGN_DOMAIN_PREFIX);
+        let domain_prefix = obfstr!("tianhe-config-v1\n").to_string();
+        let mut msg = Vec::with_capacity(domain_prefix.len() + canonical.len());
+        msg.extend_from_slice(domain_prefix.as_bytes());
         msg.extend_from_slice(canonical.as_bytes());
 
         let verifier = UnparsedPublicKey::new(&ED25519, &pub_bytes);

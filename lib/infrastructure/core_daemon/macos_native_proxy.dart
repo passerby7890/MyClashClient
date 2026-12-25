@@ -72,8 +72,10 @@ class MacosNativeProxy {
   Process? _coreProcess;
   bool _isStopping = false;
   bool _isProxyEnabled = false;
+  String? _lastStartFailureKey;
   bool get isProxyEnabled => _isProxyEnabled;
   bool get isCoreRunning => _coreProcess != null;
+  String? get lastStartFailureKey => _lastStartFailureKey;
 
   /// 當核心進程非預期退出時回呼 UI 同步斷線狀態
   VoidCallback? onUnexpectedExit;
@@ -286,21 +288,37 @@ class MacosNativeProxy {
       final services = await getActiveNetworkServices();
       _lastProxyPort = port;
       _lastNetworkServicesSig = services.join('|');
+      bool anyServiceOk = false;
       for (final service in services) {
-        await Process.run('networksetup', ['-setwebproxy', service, host, port.toString()]);
-        await Process.run('networksetup', ['-setwebproxystate', service, 'on']);
+        final r1 = await Process.run('networksetup', ['-setwebproxy', service, host, port.toString()]);
+        final r2 = await Process.run('networksetup', ['-setwebproxystate', service, 'on']);
 
-        await Process.run('networksetup', ['-setsecurewebproxy', service, host, port.toString()]);
-        await Process.run('networksetup', ['-setsecurewebproxystate', service, 'on']);
+        final r3 = await Process.run('networksetup', ['-setsecurewebproxy', service, host, port.toString()]);
+        final r4 = await Process.run('networksetup', ['-setsecurewebproxystate', service, 'on']);
 
-        await Process.run('networksetup', ['-setsocksfirewallproxy', service, host, port.toString()]);
-        await Process.run('networksetup', ['-setsocksfirewallproxystate', service, 'on']);
+        final r5 = await Process.run('networksetup', ['-setsocksfirewallproxy', service, host, port.toString()]);
+        final r6 = await Process.run('networksetup', ['-setsocksfirewallproxystate', service, 'on']);
 
         await Process.run('networksetup', [
           '-setproxybypassdomains',
           service,
           ...(bypassDomains ?? domesticBypassDomains),
         ]);
+
+        if (r1.exitCode == 0 &&
+            r2.exitCode == 0 &&
+            r3.exitCode == 0 &&
+            r4.exitCode == 0 &&
+            r5.exitCode == 0 &&
+            r6.exitCode == 0) {
+          anyServiceOk = true;
+        }
+      }
+
+      if (!anyServiceOk) {
+        _isProxyEnabled = false;
+        SafeLog.d('[MacosNativeProxy] 啟用系統代理失敗：所有網路服務均返回非零退出碼');
+        return false;
       }
 
       _isProxyEnabled = true;
@@ -370,26 +388,53 @@ class MacosNativeProxy {
     return 'tools/$legacy/$legacy';
   }
 
-  /// 準備 macOS 核心專屬工作目錄 (~/Library/Application Support/TianheNetwork/core)
-  Future<Directory> prepareCoreWorkingDir() async {
-    final appSupport = await getApplicationSupportDirectory();
-    final coreDir = Directory('${appSupport.path}/TianheNetwork/core');
-    if (!await coreDir.exists()) {
-      await coreDir.create(recursive: true);
-    }
-
-    final legacy = _legacyCoreName;
-    final contentsDir = File(Platform.resolvedExecutable).parent.parent.path;
-    final sourceBases = [
-      '$contentsDir/Resources/ruleset',
+  /// 離線 GeoDB 搜尋優先順序 (對齊 Apple TN2206: build_slim_dmg.sh 直接嵌入於 Contents/Resources/)
+  @visibleForTesting
+  static List<String> geoDbSourceBases({
+    required String contentsDir,
+    required String cwd,
+    required String legacy,
+  }) {
+    return [
+      '$contentsDir/Resources',
       '$contentsDir/Resources/runtime',
+      '$contentsDir/Resources/ruleset',
       '$contentsDir/Resources/tools/$legacy',
-      '${Directory.current.path}/runtime',
-      '${Directory.current.path}/tools/$legacy',
+      '$cwd/runtime',
+      '$cwd/tools/$legacy',
       'tools/$legacy',
     ];
+  }
 
-    final dbFiles = [
+  /// 檢查核心工作目錄是否已齊備必要非空離線 GeoDB (缺失會導致 mihomo 嘗試連網下載 GitHub 而逾時)
+  @visibleForTesting
+  static List<String> missingRequiredGeoDatabases(Directory coreDir) {
+    final missing = <String>[];
+    bool hasNonEmpty(String fileName) {
+      final f = File('${coreDir.path}/$fileName');
+      try {
+        return f.existsSync() && f.lengthSync() > 0;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    if (!hasNonEmpty('GeoSite.dat') && !hasNonEmpty('geosite.dat')) {
+      missing.add('GeoSite.dat');
+    }
+    if (!hasNonEmpty('Country.mmdb') && !hasNonEmpty('geoip.metadb')) {
+      missing.add('Country.mmdb');
+    }
+    return missing;
+  }
+
+  /// 同步離線 GeoDB 至隔離核心工作目錄，並回傳缺失之必要檔案清單
+  @visibleForTesting
+  static Future<List<String>> syncGeoDatabases({
+    required Directory coreDir,
+    required List<String> sourceBases,
+  }) async {
+    const dbFiles = [
       'Country.mmdb',
       'GeoIP.dat',
       'GeoSite.dat',
@@ -401,16 +446,44 @@ class MacosNativeProxy {
       final destFile = File('${coreDir.path}/$dbName');
       for (final srcBase in sourceBases) {
         final srcFile = File('$srcBase/$dbName');
-        if (await srcFile.exists()) {
-          try {
-            if (!await destFile.exists() ||
-                await destFile.length() != await srcFile.length()) {
+        try {
+          if (await srcFile.exists()) {
+            final srcLen = await srcFile.length();
+            if (srcLen <= 0) continue;
+            final destValid = await destFile.exists() && await destFile.length() == srcLen;
+            if (!destValid) {
               await srcFile.copy(destFile.path);
             }
             break;
-          } catch (_) {}
-        }
+          }
+        } catch (_) {}
       }
+    }
+    return missingRequiredGeoDatabases(coreDir);
+  }
+
+  /// 準備 macOS 核心專屬工作目錄 (~/Library/Application Support/TianheNetwork/core)
+  Future<Directory> prepareCoreWorkingDir() async {
+    final appSupport = await getApplicationSupportDirectory();
+    final coreDir = Directory('${appSupport.path}/TianheNetwork/core');
+    if (!await coreDir.exists()) {
+      await coreDir.create(recursive: true);
+    }
+
+    final legacy = _legacyCoreName;
+    final contentsDir = File(Platform.resolvedExecutable).parent.parent.path;
+    final sourceBases = geoDbSourceBases(
+      contentsDir: contentsDir,
+      cwd: Directory.current.path,
+      legacy: legacy,
+    );
+
+    final missingDbs = await syncGeoDatabases(
+      coreDir: coreDir,
+      sourceBases: sourceBases,
+    );
+    if (missingDbs.isNotEmpty) {
+      SafeLog.d('[MacosNativeProxy] 警告: 缺少必要離線資料庫: ${missingDbs.join(', ')}');
     }
 
     // 同步 Zstd 預編譯 .mrs 規則集至 core/ruleset/ (逐一驗證 Zstd 魔數 28 B5 2F FD)
@@ -486,6 +559,7 @@ class MacosNativeProxy {
     bool bypassDomestic = true,
   }) async {
     if (kIsWeb || !Platform.isMacOS) return false;
+    _lastStartFailureKey = null;
 
     if (secret != null && secret.isNotEmpty) {
       _secret = secret;
@@ -514,6 +588,7 @@ class MacosNativeProxy {
         await enableSystemProxy(port: mixedPort);
         return true;
       }
+      _lastStartFailureKey = 'err_core_missing_binary';
       return false;
     }
 
@@ -521,8 +596,14 @@ class MacosNativeProxy {
       await Process.run('chmod', ['+x', exePath]);
     } catch (_) {}
 
-    // 3. 準備工作目錄並啟動核心
+    // 3. 準備工作目錄並快速驗證必要離線 GeoDB (避免缺失時卡死 10s 下載 GitHub)
     final workDir = await prepareCoreWorkingDir();
+    final missingGeoDbs = missingRequiredGeoDatabases(workDir);
+    if (missingGeoDbs.isNotEmpty && Platform.environment['FLUTTER_TEST'] != 'true') {
+      SafeLog.d('[MacosNativeProxy] 啟動前檢查失敗，缺少離線資料庫: ${missingGeoDbs.join(', ')}');
+      _lastStartFailureKey = 'err_core_missing_geodb';
+      return false;
+    }
 
     try {
       final args = [
@@ -563,9 +644,13 @@ class MacosNativeProxy {
       });
 
       final spawnedProcess = _coreProcess!;
+      bool exitedDuringStartup = false;
       spawnedProcess.exitCode.then((code) {
         SafeLog.d('[MacosNativeProxy] 引擎進程已結束，代碼: $code');
         if (identical(_coreProcess, spawnedProcess)) {
+          if (!_isStopping) {
+            exitedDuringStartup = true;
+          }
           _coreProcess = null;
           _resetControllerClient();
           if (_isProxyEnabled) {
@@ -583,21 +668,31 @@ class MacosNativeProxy {
         timeoutMs: 10000,
       );
       if (!isHealthy) {
-        SafeLog.d('[MacosNativeProxy] 控制器健康檢查超時，終止啟動');
+        _lastStartFailureKey = exitedDuringStartup
+            ? 'err_core_exited_early'
+            : 'err_core_controller_timeout';
+        SafeLog.d('[MacosNativeProxy] 控制器健康檢查失敗 ($_lastStartFailureKey)，終止啟動');
         await stopCore();
         return false;
       }
 
       // 6. 閱後即焚：核心已載入記憶體，<= 100ms 內安全抹除暫存設定檔 (含退避重試)
       await _safeShredFileWithRetry(configPath);
-      await enableSystemProxy(
+      final proxyOk = await enableSystemProxy(
         host: '127.0.0.1',
         port: mixedPort,
         bypassDomains: bypassDomestic ? null : lanOnlyBypassDomains,
       );
+      if (!proxyOk && Platform.environment['FLUTTER_TEST'] != 'true') {
+        _lastStartFailureKey = 'err_sys_proxy_failed';
+        SafeLog.d('[MacosNativeProxy] 系統代理啟用失敗，安全中止並清理核心進程');
+        await stopCore();
+        return false;
+      }
 
       return true;
     } catch (_) {
+      _lastStartFailureKey = 'err_core_start_failed';
       SafeLog.d('[MacosNativeProxy] 啟動核心進程失敗');
       await stopCore();
       return false;

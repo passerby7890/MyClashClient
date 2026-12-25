@@ -112,6 +112,182 @@ def _get_mihomo_executable():
         return tools_bin
     return engine_bin
 
+def _parse_geodb_source_bases(app_bundle: Path):
+    """直接從 MacosNativeProxy 原始碼解析 geoDbSourceBases，禁止驗收腳本自行偷跑繞過"""
+    proxy_dart = PROJECT_ROOT / "lib" / "infrastructure" / "core_daemon" / "macos_native_proxy.dart"
+    src = proxy_dart.read_text(encoding="utf-8")
+    m = __import__("re").search(r"geoDbSourceBases\(.*?return\s*\[(.*?)\];", src, __import__("re").S)
+    if not m:
+        raise ValueError("無法在 macos_native_proxy.dart 中找到 geoDbSourceBases 定義")
+    contents_dir = str(app_bundle / "Contents")
+    cwd = str(app_bundle / "Contents" / "MacOS")
+    bases = []
+    for raw in __import__("re").findall(r"'([^']+)'", m.group(1)):
+        resolved = (
+            raw.replace("$contentsDir", contents_dir)
+               .replace("$cwd", cwd)
+               .replace("$legacy", "mihomo")
+        )
+        bases.append(Path(resolved))
+    if (app_bundle / "Contents" / "Resources") not in bases:
+        raise ValueError("geoDbSourceBases 缺少 $contentsDir/Resources，將會導致 v3.6.0 離線 GeoDB 複製失敗！")
+    return bases
+
+def _copy_assets_matching_runtime(app_bundle: Path, work_dir: Path):
+    """嚴格依照 MacosNativeProxy.prepareCoreWorkingDir() 實際搜尋路徑複製離線庫與 .mrs"""
+    import shutil
+    work_dir.mkdir(parents=True, exist_ok=True)
+    source_bases = _parse_geodb_source_bases(app_bundle)
+    copied_dbs = []
+    for db in ["Country.mmdb", "GeoIP.dat", "GeoSite.dat", "geosite.dat", "ASN.mmdb", "geoip.metadb"]:
+        for base in source_bases:
+            src = base / db
+            if src.exists() and src.stat().st_size > 0:
+                dst = work_dir / db
+                if not dst.exists() or dst.stat().st_size != src.stat().st_size:
+                    shutil.copy2(src, dst)
+                copied_dbs.append(db)
+                break
+    has_geosite = ((work_dir / "GeoSite.dat").exists() and (work_dir / "GeoSite.dat").stat().st_size > 0) or \
+                  ((work_dir / "geosite.dat").exists() and (work_dir / "geosite.dat").stat().st_size > 0)
+    has_geoip = ((work_dir / "Country.mmdb").exists() and (work_dir / "Country.mmdb").stat().st_size > 0) or \
+                ((work_dir / "geoip.metadb").exists() and (work_dir / "geoip.metadb").stat().st_size > 0)
+    if not (has_geosite and has_geoip):
+        raise RuntimeError(f"依真實 geoDbSourceBases 複製後仍缺必要 GeoDB! copied={copied_dbs}, bases={[str(b) for b in source_bases]}")
+
+    ruleset_dst = work_dir / "ruleset"
+    ruleset_dst.mkdir(parents=True, exist_ok=True)
+    mrs_copied = 0
+    for rbase in [
+        app_bundle / "Contents" / "Resources" / "runtime" / "ruleset",
+        app_bundle / "Contents" / "Resources" / "ruleset",
+    ]:
+        if rbase.exists():
+            for f in rbase.glob("*.mrs"):
+                data = f.read_bytes()[:4]
+                if f.stat().st_size >= 16 and data == b"\x28\xb5\x2f\xfd":
+                    shutil.copy2(f, ruleset_dst / f.name)
+                    mrs_copied += 1
+            if mrs_copied >= 10:
+                break
+    return copied_dbs, mrs_copied
+
+def _build_realistic_yaml(secret: str) -> str:
+    """包含 dns/fake-ip/geosite/fallback-filter/sniffer/GEOIP/rule-providers 的真實結構 YAML"""
+    return f"""
+mixed-port: 7890
+allow-lan: false
+bind-address: "127.0.0.1"
+mode: rule
+log-level: silent
+ipv6: false
+tcp-concurrent: true
+unified-delay: true
+external-controller: 127.0.0.1:9090
+secret: "{secret}"
+geo-auto-update: false
+geodata-mode: false
+geodata-loader: memconservative
+tun:
+  enable: false
+  stack: mixed
+  mtu: 1400
+  dns-hijack:
+    - "any:53"
+    - "tcp://any:53"
+  auto-route: true
+  auto-detect-interface: true
+sniffer:
+  enable: true
+  sniff:
+    TLS:
+      ports: [443, 8443]
+    HTTP:
+      ports: [80, 8080-8880]
+dns:
+  enable: true
+  listen: 127.0.0.1:1053
+  ipv6: false
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  default-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+  nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+  nameserver-policy:
+    "geosite:cn,private,apple":
+      - 223.5.5.5
+    "geosite:geolocation-!cn":
+      - https://cloudflare-dns.com/dns-query
+  fallback:
+    - https://cloudflare-dns.com/dns-query
+  fallback-filter:
+    geoip: true
+    geoip-code: CN
+    geosite:
+      - gfw
+proxies:
+  - name: "DIRECT_FALLBACK"
+    type: direct
+proxy-groups:
+  - name: "PROXY"
+    type: select
+    proxies:
+      - "DIRECT_FALLBACK"
+rule-providers:
+  private:
+    type: file
+    behavior: domain
+    format: mrs
+    path: ./ruleset/private.mrs
+rules:
+  - RULE-SET,private,DIRECT
+  - GEOIP,CN,DIRECT
+  - MATCH,DIRECT_FALLBACK
+"""
+
+def _start_and_wait_controller(mihomo_bin: Path, work_dir: Path, yaml_path: Path, secret: str, timeout_s: float = 10.0):
+    subprocess.run(["killall", "-9", "tianhe_engine"], capture_output=True)
+    subprocess.run(["killall", "-9", "mihomo"], capture_output=True)
+    time.sleep(0.3)
+
+    env = os.environ.copy()
+    env.update({
+        "GODEBUG": "madvdontneed=1",
+        "GOMEMLIMIT": "220MiB",
+        "GOGC": "50",
+    })
+    proc = subprocess.Popen(
+        [str(mihomo_bin), "-d", str(work_dir), "-f", str(yaml_path), "-ext-ctl", "127.0.0.1:9090", "-secret", secret],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            out, err = proc.communicate()
+            raise RuntimeError(f"mihomo 核心啟動異常退場 (code {proc.returncode}): {out.decode(errors='ignore')} {err.decode(errors='ignore')}")
+        try:
+            req = urllib.request.Request(
+                "http://127.0.0.1:9090/version",
+                headers={"Authorization": f"Bearer {secret}"}
+            )
+            with urllib.request.urlopen(req, timeout=0.5) as resp:
+                if resp.status == 200:
+                    return proc
+        except Exception:
+            time.sleep(0.1)
+    proc.terminate()
+    try:
+        out, err = proc.communicate(timeout=2)
+    except Exception:
+        proc.kill()
+        out, err = b"", b""
+    raise TimeoutError(f"127.0.0.1:9090 控制器未在 {timeout_s} 秒內就緒: {out.decode(errors='ignore')[-400:]} {err.decode(errors='ignore')[-400:]}")
+
 def test_06_embedded_mihomo_tools():
     mihomo_bin = _get_mihomo_executable()
     if not mihomo_bin.exists():
@@ -119,10 +295,16 @@ def test_06_embedded_mihomo_tools():
     if not os.access(mihomo_bin, os.X_OK):
         raise PermissionError(f"{mihomo_bin} 二進位缺少 +x 執行權限")
     res_dir = APP_BUNDLE / "Contents" / "Resources"
-    tools_dir = APP_BUNDLE / "Contents" / "Resources" / "tools" / "mihomo"
-    required_dbs = ["Country.mmdb", "GeoIP.dat", "GeoSite.dat"]
-    found = [db for db in required_dbs if (res_dir / db).exists() or (tools_dir / db).exists()]
-    return f"mihomo 可執行檔與離線庫已封裝: {found}"
+    required_dbs = ["Country.mmdb", "GeoSite.dat", "geoip.metadb"]
+    missing = [db for db in required_dbs if not (res_dir / db).exists() or (res_dir / db).stat().st_size <= 0]
+    if missing:
+        raise FileNotFoundError(f"Contents/Resources/ 缺少必要非空 GeoDB: {missing}")
+    _parse_geodb_source_bases(APP_BUNDLE)
+    mrs_dir = res_dir / "runtime" / "ruleset"
+    mrs_files = list(mrs_dir.glob("*.mrs")) if mrs_dir.exists() else []
+    if len(mrs_files) < 10:
+        raise FileNotFoundError(f"Contents/Resources/runtime/ruleset/*.mrs 數量不足: {len(mrs_files)}")
+    return f"mihomo 可執行檔、GeoDB ({required_dbs}) 與 {len(mrs_files)} 組 .mrs 已完整封裝且與 geoDbSourceBases 對齊"
 
 # ==============================================================================
 # 維度 2：Mihomo Darwin 核心啟動、系統代理 (networksetup / scutil) 與防斷網驗收 (07~14)
@@ -133,75 +315,16 @@ TEST_SECRET = "tianhe_acceptance_secret_12345"
 
 def test_07_core_startup():
     global core_proc
+    import shutil
     mihomo_bin = _get_mihomo_executable()
     work_dir = PROJECT_ROOT / "dist_mac" / "test_core_dir"
-    work_dir.mkdir(parents=True, exist_ok=True)
-
-    # 複製地理資料庫至測試工作目錄
-    res_dir = APP_BUNDLE / "Contents" / "Resources"
-    tools_dir = APP_BUNDLE / "Contents" / "Resources" / "tools" / "mihomo"
-    for db in ["Country.mmdb", "GeoIP.dat", "GeoSite.dat", "geoip.metadb", "ASN.mmdb"]:
-        src = (res_dir / db) if (res_dir / db).exists() else (tools_dir / db)
-        if src.exists() and not (work_dir / db).exists():
-            try:
-                import shutil
-                shutil.copy2(src, work_dir / db)
-            except Exception:
-                pass
-
+    if work_dir.exists():
+        shutil.rmtree(work_dir, ignore_errors=True)
+    copied_dbs, mrs_copied = _copy_assets_matching_runtime(APP_BUNDLE, work_dir)
     test_yaml = work_dir / "config.yaml"
-    yaml_content = f"""
-mixed-port: 7890
-allow-lan: false
-mode: rule
-log-level: silent
-external-controller: 127.0.0.1:9090
-secret: "{TEST_SECRET}"
-dns:
-  enable: false
-proxies:
-  - name: "DIRECT_FALLBACK"
-    type: direct
-proxy-groups:
-  - name: "PROXY"
-    type: select
-    proxies:
-      - "DIRECT_FALLBACK"
-rules:
-  - MATCH,DIRECT_FALLBACK
-"""
-    test_yaml.write_text(yaml_content, encoding="utf-8")
-
-    # 終結既有進程
-    subprocess.run(["killall", "-9", "tianhe_engine"], capture_output=True)
-    subprocess.run(["killall", "-9", "mihomo"], capture_output=True)
-    time.sleep(0.3)
-
-    core_proc = subprocess.Popen(
-        [str(mihomo_bin), "-d", str(work_dir), "-f", str(test_yaml)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE
-    )
-    deadline = time.time() + 6.0
-    ready = False
-    while time.time() < deadline:
-        if core_proc.poll() is not None:
-            out, err = core_proc.communicate()
-            raise RuntimeError(f"mihomo 核心啟動異常退場 (code {core_proc.returncode}): {out.decode()} {err.decode()}")
-        try:
-            req = urllib.request.Request(
-                "http://127.0.0.1:9090/version",
-                headers={"Authorization": f"Bearer {TEST_SECRET}"}
-            )
-            with urllib.request.urlopen(req, timeout=0.5) as resp:
-                if resp.status == 200:
-                    ready = True
-                    break
-        except Exception:
-            time.sleep(0.1)
-    if not ready:
-        raise TimeoutError("127.0.0.1:9090 控制器未在 6 秒內就緒")
-    return f"Mihomo 進程 PID={core_proc.pid} 已順暢啟動且 REST 控制器就緒"
+    test_yaml.write_text(_build_realistic_yaml(TEST_SECRET), encoding="utf-8")
+    core_proc = _start_and_wait_controller(mihomo_bin, work_dir, test_yaml, TEST_SECRET, timeout_s=10.0)
+    return f"Mihomo PID={core_proc.pid} 已以完整 geosite/GEOIP/fake-ip/mrs 配置啟動且 9090 就緒 (DB={len(copied_dbs)}, MRS={mrs_copied})"
 
 def _wait_socket(port, timeout=3.0):
     start = time.time()
@@ -468,6 +591,134 @@ def test_29_read_and_shred():
         raise RuntimeError("閱後即焚抹除失敗，檔案仍然殘留")
     return "閱後即焚 (Read-and-Shred) 物理抹除驗證通過 (0 明文殘留)"
 
+def _verify_rust_dylib_and_engine(app_bundle: Path, label: str):
+    """載入成品 App 內之 libtianhe_rust.dylib 生成 L0 全節點池 YAML，並用同包 tianhe_engine + geoDbSourceBases 實際啟動驗證"""
+    import ctypes, shutil, tempfile
+    dylib_path = app_bundle / "Contents" / "Frameworks" / "libtianhe_rust.dylib"
+    engine_bin = app_bundle / "Contents" / "MacOS" / "tianhe_engine"
+    if not dylib_path.exists():
+        raise FileNotFoundError(f"[{label}] 找不到 libtianhe_rust.dylib: {dylib_path}")
+    if not engine_bin.exists():
+        raise FileNotFoundError(f"[{label}] 找不到 tianhe_engine: {engine_bin}")
+
+    lib = ctypes.CDLL(str(dylib_path))
+    lib.tianhe_init.restype = ctypes.c_bool
+    lib.tianhe_free_string.argtypes = [ctypes.c_void_p]
+    lib.tianhe_parse_yaml.argtypes = [ctypes.c_char_p]
+    lib.tianhe_parse_yaml.restype = ctypes.c_void_p
+    lib.tianhe_prepare_l0_pool_config.argtypes = [ctypes.c_size_t, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
+    lib.tianhe_prepare_l0_pool_config.restype = ctypes.c_bool
+
+    if not lib.tianhe_init():
+        raise RuntimeError(f"[{label}] tianhe_init() 返回 false")
+
+    sample_sub = """
+dns:
+  enable: true
+  listen: 0.0.0.0:1053
+  enhanced-mode: fake-ip
+  nameserver:
+    - 223.5.5.5
+  nameserver-policy:
+    "geosite:cn,private,apple":
+      - 223.5.5.5
+    "geosite:geolocation-!cn":
+      - https://cloudflare-dns.com/dns-query
+  fallback-filter:
+    geoip: true
+    geoip-code: CN
+    geosite:
+      - gfw
+proxies:
+  - name: "HK_TEST_01"
+    type: vless
+    server: 198.51.100.10
+    port: 443
+    uuid: "11111111-2222-3333-4444-555555555555"
+    network: tcp
+    tls: true
+proxy-groups:
+  - name: "PROXY"
+    type: select
+    proxies:
+      - "HK_TEST_01"
+      - DIRECT
+rule-providers:
+  private:
+    type: file
+    behavior: domain
+    format: mrs
+    path: ./ruleset/private.mrs
+rules:
+  - RULE-SET,private,DIRECT
+  - GEOIP,CN,DIRECT
+  - MATCH,PROXY
+"""
+    raw_ptr = lib.tianhe_parse_yaml(sample_sub.encode("utf-8"))
+    if not raw_ptr:
+        raise RuntimeError(f"[{label}] tianhe_parse_yaml() 返回 NULL")
+    try:
+        parsed_json = json.loads(ctypes.string_at(raw_ptr).decode("utf-8"))
+    finally:
+        lib.tianhe_free_string(raw_ptr)
+    if not parsed_json.get("ok"):
+        raise RuntimeError(f"[{label}] tianhe_parse_yaml() 失敗: {parsed_json}")
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="tianhe_dmg_verify_"))
+    proc = None
+    try:
+        copied_dbs, mrs_copied = _copy_assets_matching_runtime(app_bundle, tmp_dir)
+        out_yaml = tmp_dir / "config.yaml"
+        ok = lib.tianhe_prepare_l0_pool_config(0, b"rule", str(out_yaml).encode("utf-8"), TEST_SECRET.encode("utf-8"))
+        if not ok or not out_yaml.exists():
+            raise RuntimeError(f"[{label}] tianhe_prepare_l0_pool_config() 失敗")
+        yaml_text = out_yaml.read_text(encoding="utf-8")
+        if "listen: 127.0.0.1:1053" not in yaml_text or "0.0.0.0:1053" in yaml_text:
+            raise ValueError(f"[{label}] 生成之 YAML 未正確收斂 dns.listen 為 127.0.0.1:1053")
+
+        proc = _start_and_wait_controller(engine_bin, tmp_dir, out_yaml, TEST_SECRET, timeout_s=10.0)
+        if not _wait_socket(7890, timeout=3.0):
+            raise TimeoutError(f"[{label}] 127.0.0.1:7890 未就緒")
+        return f"[{label}] Rust dylib + tianhe_engine + clean coreDir 實測 200 OK (DB={len(copied_dbs)}, MRS={mrs_copied}, dns=127.0.0.1:1053)"
+    finally:
+        if proc:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                proc.kill()
+        subprocess.run(["killall", "-9", "tianhe_engine"], capture_output=True)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+def test_31_rust_dylib_real_startup():
+    return _verify_rust_dylib_and_engine(APP_BUNDLE, "Tianhe.app")
+
+def test_32_mounted_dmg_end_to_end():
+    if not DMG_PATH.exists():
+        raise FileNotFoundError(f"DMG 成品不存在: {DMG_PATH}")
+    import tempfile
+    mount_point = Path(tempfile.mkdtemp(prefix="tianhe_dmg_mnt_"))
+    attached = False
+    try:
+        res = subprocess.run(
+            ["hdiutil", "attach", "-nobrowse", "-readonly", "-mountpoint", str(mount_point), str(DMG_PATH)],
+            capture_output=True, text=True
+        )
+        if res.returncode != 0:
+            raise RuntimeError(f"hdiutil attach 失敗: {res.stderr}")
+        attached = True
+        mounted_app = mount_point / "Tianhe.app"
+        if not mounted_app.exists():
+            raise FileNotFoundError(f"掛載 DMG 中找不到 Tianhe.app: {list(mount_point.iterdir())}")
+        return _verify_rust_dylib_and_engine(mounted_app, "MountedDMG")
+    finally:
+        if attached:
+            subprocess.run(["hdiutil", "detach", str(mount_point), "-force"], capture_output=True)
+        try:
+            mount_point.rmdir()
+        except Exception:
+            pass
+
 def test_30_crash_reports_clean():
     # 清理核心進程
     test_14_process_cleanup()
@@ -517,6 +768,8 @@ TEST_SUITE = [
     ("28", "維度 5: 資安防護", "合法 Token 訪問驗證 (200 OK)", test_28_security_authorized_accepted),
     ("29", "維度 5: 資安防護", "敏感設定檔閱後即焚物理抹除", test_29_read_and_shred),
     ("30", "維度 5: 資安防護", "系統崩潰日誌巡檢與記憶體健康度", test_30_crash_reports_clean),
+    ("31", "維度 6: 成品端對端", "Rust dylib 生成全池配置 + 潔淨 coreDir 啟動驗證", test_31_rust_dylib_real_startup),
+    ("32", "維度 6: 成品端對端", "掛載正式 DMG 成品實機啟動驗證", test_32_mounted_dmg_end_to_end),
 ]
 
 def main():

@@ -385,7 +385,7 @@ impl YamlEngine {
         if let Some(dns_val) = base_doc.and_then(|d| d.get("dns")) {
             let mut dns_map = dns_val.as_mapping().cloned().unwrap_or_default();
             dns_map.insert(Value::String("enable".to_string()), Value::Bool(true));
-            dns_map.insert(Value::String("listen".to_string()), Value::String("0.0.0.0:1053".to_string()));
+            dns_map.insert(Value::String("listen".to_string()), Value::String("127.0.0.1:1053".to_string()));
             dns_map.insert(Value::String("ipv6".to_string()), Value::Bool(false));
             dns_map.insert(Value::String("enhanced-mode".to_string()), Value::String("fake-ip".to_string()));
             dns_map.insert(Value::String("fake-ip-range".to_string()), Value::String("198.18.0.1/16".to_string()));
@@ -427,7 +427,7 @@ impl YamlEngine {
                 .collect::<Vec<_>>()
                 .join("\n");
             buffer.push_str(&format!(
-                "dns:\n  enable: true\n  listen: 0.0.0.0:1053\n  ipv6: false\n  enhanced-mode: fake-ip\n  fake-ip-range: 198.18.0.1/16\n  cache-algorithm: arc\n  fake-ip-filter:\n{}\n  default-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n  nameserver:\n    - {}\n    - {}\n\n",
+                "dns:\n  enable: true\n  listen: 127.0.0.1:1053\n  ipv6: false\n  enhanced-mode: fake-ip\n  fake-ip-range: 198.18.0.1/16\n  cache-algorithm: arc\n  fake-ip-filter:\n{}\n  default-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n  nameserver:\n    - {}\n    - {}\n\n",
                 filter_lines, ali_doh, cf_doh
             ));
         }
@@ -777,6 +777,39 @@ proxies:
         assert!(out.contains("+.custom.internal"));
         assert!(!out.contains("- \"*\""));
         assert!(out.contains("  fallback-filter:"));
+    }
+
+    #[test]
+    fn test_dns_listen_binds_loopback_only() {
+        let _vault_guard = crate::TEST_VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let with_dns_yaml = r#"
+dns:
+  enable: true
+  listen: 0.0.0.0:1053
+proxies:
+  - name: "🇭🇰 HK-01"
+    type: vless
+    server: 198.51.100.1
+    port: 443
+    uuid: "11111111-2222-3333-4444-555555555555"
+"#;
+        YamlEngine::parse_and_vault(with_dns_yaml).expect("parse with_dns_yaml");
+        let out_with_dns = YamlEngine::generate_pool_yaml(0, "rule", "sec_test").unwrap();
+        assert!(out_with_dns.contains("listen: 127.0.0.1:1053"));
+        assert!(!out_with_dns.contains("0.0.0.0:1053"));
+
+        let no_dns_yaml = r#"
+proxies:
+  - name: "🇭🇰 HK-01"
+    type: vless
+    server: 198.51.100.1
+    port: 443
+    uuid: "11111111-2222-3333-4444-555555555555"
+"#;
+        YamlEngine::parse_and_vault(no_dns_yaml).expect("parse no_dns_yaml");
+        let out_no_dns = YamlEngine::generate_pool_yaml(0, "rule", "sec_test").unwrap();
+        assert!(out_no_dns.contains("listen: 127.0.0.1:1053"));
+        assert!(!out_no_dns.contains("0.0.0.0:1053"));
     }
 }
 

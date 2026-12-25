@@ -124,6 +124,15 @@ for db_file in Country.mmdb GeoIP.dat GeoSite.dat ASN.mmdb geoip.metadb; do
     fi
 done
 
+# Fail-Closed：確認關鍵離線 GeoDB 已直接嵌入 Contents/Resources/ 且非空 (與 MacosNativeProxy.geoDbSourceBases 對齊)
+for req_db in Country.mmdb GeoSite.dat geoip.metadb; do
+    if [ ! -s "$APP_RES_DIR/$req_db" ]; then
+        echo "❌ 缺少必要離線 Geo 資料庫或檔案為空 ($APP_RES_DIR/$req_db)，拒絕產出斷網包 (Fail-Closed)"
+        exit 1
+    fi
+done
+echo "✅ 已嵌入並校驗關鍵離線 GeoDB (Country.mmdb / GeoSite.dat / geoip.metadb) 至 Contents/Resources/"
+
 if [ ! -d "$MIHOMO_DIR/ruleset" ]; then
     echo "❌ 找不到預編譯 Zstd .mrs 規則集目錄: $MIHOMO_DIR/ruleset (Fail-Closed)"
     exit 1

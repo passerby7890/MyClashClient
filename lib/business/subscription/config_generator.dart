@@ -185,7 +185,7 @@ class ConfigGenerator {
     }
 
     finalDns['enable'] = true;
-    finalDns['listen'] = '0.0.0.0:1053';
+    finalDns['listen'] = '127.0.0.1:1053';
     finalDns['ipv6'] = false;
     finalDns['enhanced-mode'] = 'fake-ip';
     finalDns['fake-ip-range'] = '198.18.0.1/16';

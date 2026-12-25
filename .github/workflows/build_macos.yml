@@ -49,7 +49,7 @@ jobs:
 
       - name: "5.3 🛡️ Step A.3: 執行 v3.6.0 Rust C-ABI FFI、純指標秒切與隱密性全自動化驗收"
         run: |
-          flutter test test/rust_bridge_ffi_test.dart test/pointer_hot_switch_and_gomem_test.dart test/v310_stealth_and_hotswitch_test.dart test/single_source_version_test.dart test/customer_service_modal_test.dart test/subscription_test.dart test/v350_control_plane_security_test.dart test/v360_enhancements_test.dart
+          flutter test test/rust_bridge_ffi_test.dart test/pointer_hot_switch_and_gomem_test.dart test/v310_stealth_and_hotswitch_test.dart test/single_source_version_test.dart test/customer_service_modal_test.dart test/subscription_test.dart test/v350_control_plane_security_test.dart test/v360_enhancements_test.dart test/macos_native_proxy_test.dart
           python3 -c '
           from pathlib import Path
           targets = [

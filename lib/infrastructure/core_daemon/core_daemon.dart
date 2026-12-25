@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import '../../business/subscription/subscription_engine.dart';
+import '../../core/i18n/i18n_service.dart';
 import '../../core/utils/error_sanitizer.dart';
 import 'core_state.dart';
 import 'macos_native_proxy.dart';
@@ -190,7 +191,8 @@ class CoreDaemon extends ChangeNotifier {
           return;
         }
         if (!success) {
-          throw Exception('本地網路隧道或系統代理啟動失敗');
+          final errKey = MacosNativeProxy.instance.lastStartFailureKey ?? 'err_core_start_failed';
+          throw Exception(I18nService.instance.t(errKey));
         }
       } else {
         await Future.delayed(const Duration(milliseconds: 600));
@@ -374,7 +376,8 @@ class CoreDaemon extends ChangeNotifier {
           bypassDomestic: _proxyMode != ProxyMode.global,
         );
         if (!success) {
-          throw Exception('本地網路隧道核心重啟失敗');
+          final errKey = MacosNativeProxy.instance.lastStartFailureKey ?? 'err_core_restart_failed';
+          throw Exception(I18nService.instance.t(errKey));
         }
       }
       _setState(CoreState.connected(nodeName: selectedNode));

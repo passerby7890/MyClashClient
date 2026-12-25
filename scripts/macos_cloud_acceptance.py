@@ -592,8 +592,8 @@ def test_29_read_and_shred():
     return "閱後即焚 (Read-and-Shred) 物理抹除驗證通過 (0 明文殘留)"
 
 def _verify_rust_dylib_and_engine(app_bundle: Path, label: str):
-    """載入成品 App 內之 libtianhe_rust.dylib 生成 L0 全節點池 YAML，並用同包 tianhe_engine + geoDbSourceBases 實際啟動驗證"""
-    import ctypes, shutil, tempfile
+    """在獨立子進程載入成品 App 內之 libtianhe_rust.dylib 生成 L0 全節點池 YAML，並用同包 tianhe_engine + geoDbSourceBases 實際啟動驗證 (避免卸載 DMG 後 mmap SIGBUS)"""
+    import shutil, tempfile
     dylib_path = app_bundle / "Contents" / "Frameworks" / "libtianhe_rust.dylib"
     engine_bin = app_bundle / "Contents" / "MacOS" / "tianhe_engine"
     if not dylib_path.exists():
@@ -601,18 +601,12 @@ def _verify_rust_dylib_and_engine(app_bundle: Path, label: str):
     if not engine_bin.exists():
         raise FileNotFoundError(f"[{label}] 找不到 tianhe_engine: {engine_bin}")
 
-    lib = ctypes.CDLL(str(dylib_path))
-    lib.tianhe_init.restype = ctypes.c_bool
-    lib.tianhe_free_string.argtypes = [ctypes.c_void_p]
-    lib.tianhe_parse_yaml.argtypes = [ctypes.c_char_p]
-    lib.tianhe_parse_yaml.restype = ctypes.c_void_p
-    lib.tianhe_prepare_l0_pool_config.argtypes = [ctypes.c_size_t, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
-    lib.tianhe_prepare_l0_pool_config.restype = ctypes.c_bool
-
-    if not lib.tianhe_init():
-        raise RuntimeError(f"[{label}] tianhe_init() 返回 false")
-
-    sample_sub = """
+    tmp_dir = Path(tempfile.mkdtemp(prefix="tianhe_dmg_verify_"))
+    proc = None
+    try:
+        copied_dbs, mrs_copied = _copy_assets_matching_runtime(app_bundle, tmp_dir)
+        out_yaml = tmp_dir / "config.yaml"
+        sample_sub = """
 dns:
   enable: true
   listen: 0.0.0.0:1053
@@ -654,24 +648,37 @@ rules:
   - GEOIP,CN,DIRECT
   - MATCH,PROXY
 """
-    raw_ptr = lib.tianhe_parse_yaml(sample_sub.encode("utf-8"))
-    if not raw_ptr:
-        raise RuntimeError(f"[{label}] tianhe_parse_yaml() 返回 NULL")
-    try:
-        parsed_json = json.loads(ctypes.string_at(raw_ptr).decode("utf-8"))
-    finally:
-        lib.tianhe_free_string(raw_ptr)
-    if not parsed_json.get("ok"):
-        raise RuntimeError(f"[{label}] tianhe_parse_yaml() 失敗: {parsed_json}")
+        sub_path = tmp_dir / "sample_sub.yaml"
+        sub_path.write_text(sample_sub, encoding="utf-8")
 
-    tmp_dir = Path(tempfile.mkdtemp(prefix="tianhe_dmg_verify_"))
-    proc = None
-    try:
-        copied_dbs, mrs_copied = _copy_assets_matching_runtime(app_bundle, tmp_dir)
-        out_yaml = tmp_dir / "config.yaml"
-        ok = lib.tianhe_prepare_l0_pool_config(0, b"rule", str(out_yaml).encode("utf-8"), TEST_SECRET.encode("utf-8"))
-        if not ok or not out_yaml.exists():
-            raise RuntimeError(f"[{label}] tianhe_prepare_l0_pool_config() 失敗")
+        # 透過短命子進程呼叫 dylib 並立即結束，確保在 hdiutil detach 前已完全釋放 dylib mmap
+        helper_code = (
+            "import ctypes, json, sys\n"
+            "dylib, sub_p, out_p, secret = sys.argv[1:5]\n"
+            "lib = ctypes.CDLL(dylib)\n"
+            "lib.tianhe_init.restype = ctypes.c_bool\n"
+            "lib.tianhe_free_string.argtypes = [ctypes.c_void_p]\n"
+            "lib.tianhe_parse_yaml.argtypes = [ctypes.c_char_p]\n"
+            "lib.tianhe_parse_yaml.restype = ctypes.c_void_p\n"
+            "lib.tianhe_prepare_l0_pool_config.argtypes = [ctypes.c_size_t, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]\n"
+            "lib.tianhe_prepare_l0_pool_config.restype = ctypes.c_bool\n"
+            "assert lib.tianhe_init(), 'tianhe_init failed'\n"
+            "raw = open(sub_p, 'rb').read()\n"
+            "ptr = lib.tianhe_parse_yaml(raw)\n"
+            "assert ptr, 'tianhe_parse_yaml returned NULL'\n"
+            "try:\n"
+            "    res = json.loads(ctypes.string_at(ptr).decode('utf-8'))\n"
+            "finally:\n"
+            "    lib.tianhe_free_string(ptr)\n"
+            "assert res.get('ok'), f'parse failed: {res}'\n"
+            "assert lib.tianhe_prepare_l0_pool_config(0, b'rule', out_p.encode('utf-8'), secret.encode('utf-8')), 'prepare_l0_pool_config failed'\n"
+        )
+        hres = subprocess.run(
+            [sys.executable, "-c", helper_code, str(dylib_path), str(sub_path), str(out_yaml), TEST_SECRET],
+            capture_output=True, text=True, timeout=15
+        )
+        if hres.returncode != 0 or not out_yaml.exists():
+            raise RuntimeError(f"[{label}] Rust dylib 子進程失敗 (rc={hres.returncode}): {hres.stdout} {hres.stderr}")
         yaml_text = out_yaml.read_text(encoding="utf-8")
         if "listen: 127.0.0.1:1053" not in yaml_text or "0.0.0.0:1053" in yaml_text:
             raise ValueError(f"[{label}] 生成之 YAML 未正確收斂 dns.listen 為 127.0.0.1:1053")
